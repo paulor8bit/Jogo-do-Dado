@@ -867,7 +867,7 @@ class MainGameScene extends Phaser.Scene {
     }
 
     /** commit=false is used for previews: it must not consume one-time effects. */
-    getPointsForOutcome(context: RoundContext, commit = false): number {
+    getPointsForOutcome(context: RoundContext, commit = false, preview = false): number {
         const { finalSum, pointsMultiplier, flatPoints, specialCondition, initialSum } = context;
         const phaseCondition = this.registry.get('currentCondition') as PhaseCondition;
 
@@ -918,7 +918,7 @@ class MainGameScene extends Phaser.Scene {
         pointsChange += flatPoints;
 
         // Final check for gambler
-        if (specialCondition === 'GAMBLER' && initialSum === 7) {
+        if (specialCondition === 'GAMBLER' && initialSum === 7 && !preview) {
             if (pointsChange > 0) {
                 return Phaser.Math.Between(0, 1) === 0 ? pointsChange * 3 : 0;
             }
@@ -1012,22 +1012,56 @@ class MainGameScene extends Phaser.Scene {
 
     // ------------------------------------------------------------ card phase
 
-    /** Text shown on a hand card: simulated outcome if that card is played now. */
-    previewForCard(card: Card): { text: string, color: string } {
+    /**
+     * Points the round would give with these cards played (no randomness, no side effects).
+     * Includes the Arranhador de Sinergia bonus, like handleRollResult.
+     */
+    roundTotal(cards: Card[]): { points: number; gamble: boolean } {
+        const ctx = this.calculateFinalContext(cards, this.initialRoundContext);
+        let points = this.getPointsForOutcome(ctx, false, true);
+        const gamble = ctx.specialCondition === 'GAMBLER' && ctx.initialSum === 7 && points > 0;
+        if (this.hasRelic('synergy_scratcher') && cards.length >= 3) points += 50;
+        return { points, gamble };
+    }
+
+    formatDelta(delta: number) {
+        if (delta === 0) return { text: '0', color: NEUTRAL };
+        return { text: delta > 0 ? `+${delta}` : `−${-delta}`, color: delta > 0 ? POSITIVE : NEGATIVE };
+    }
+
+    /**
+     * What playing this card ADDS to the round (difference between the round
+     * with and without it), plus a detail line for the confirmation dialog.
+     */
+    previewForCard(card: Card): { text: string; color: string; detail: string } {
         const currentTotalScore = this.registry.get('totalScore');
+        const before = this.roundTotal(this.playedCardsThisRound);
+        const after = this.roundTotal([...this.playedCardsThisRound, card]);
+        const fb = this.formatPoints(before.points).text;
+        const fa = this.formatPoints(after.points).text;
+        const detail = `Jogada: ${fb} → ${fa}`;
         switch (card.id) {
-            case 'jubileu': return { text: '🎲 Rolar', color: '#C77700' };
-            case 'sakura': return { text: `+${Math.floor(currentTotalScore * 0.1)} total`, color: POSITIVE };
-            case 'gatinho_supremo': return { text: `+${currentTotalScore} total`, color: POSITIVE };
-            case 'rei_gatinho': return { text: 'VITÓRIA!', color: '#C77700' };
-            case 'zuko': {
-                const sim = this.calculateFinalContext([...this.playedCardsThisRound, card], this.initialRoundContext);
-                if (sim.finalSum === 6 || sim.finalSum === 12) return { text: '+1 🎲', color: '#5E35B1' };
-                break;
-            }
+            case 'jubileu': return { text: '🎲 Rolar', color: '#C77700', detail: 'Rola o 3º dado de novo' };
+            case 'sakura': return { text: `+${Math.floor(currentTotalScore * 0.1)} total`, color: POSITIVE, detail: 'Somado direto à sua pontuação' };
+            case 'gatinho_supremo': return { text: `+${currentTotalScore} total`, color: POSITIVE, detail: 'Somado direto à sua pontuação' };
+            case 'rei_gatinho': return { text: 'VITÓRIA!', color: '#C77700', detail: 'Completa a meta da fase' };
         }
-        const sim = this.calculateFinalContext([...this.playedCardsThisRound, card], this.initialRoundContext);
-        return this.formatPoints(this.getPointsForOutcome(sim));
+        if (after.gamble && !before.gamble) {
+            return { text: '🎰 x3 ou 0', color: '#C77700', detail: `50%: ${this.formatPoints(after.points * 3).text} • 50%: 0` };
+        }
+        const delta = after.points - before.points;
+        const f = this.formatDelta(delta);
+        let extraRoll = card.id === 'gatinho_escudo';
+        if (card.id === 'zuko') {
+            const sim = this.calculateFinalContext([...this.playedCardsThisRound, card], this.initialRoundContext);
+            extraRoll = sim.finalSum === 6 || sim.finalSum === 12;
+        }
+        if (extraRoll) {
+            return delta === 0
+                ? { text: '+1 🎲', color: '#5E35B1', detail: `+1 lançamento • ${detail}` }
+                : { text: `${f.text} +1🎲`, color: f.color, detail: `+1 lançamento • ${detail}` };
+        }
+        return { ...f, detail: delta === 0 ? `Sem efeito nesta jogada • ${detail}` : detail };
     }
 
     presentCardChoice(deal = false) {
@@ -1055,7 +1089,7 @@ class MainGameScene extends Phaser.Scene {
             const preview = this.previewForCard(card);
             const tag = this.add.container(0, cardH / 2 + 8);
             tag.add(panel(this, 0, 0, Math.min(step + 6, 84), 24, { radius: 12, fill: '#FFFFFF', stroke: preview.color, strokeWidth: 2 }));
-            tag.add(txt(this, 0, 0, preview.text, 13, preview.color));
+            tag.add(txt(this, 0, 0, preview.text, preview.text.length > 7 ? 11 : 13, preview.color));
             holder.add([view, tag]);
             holder.setAngle(angle).setSize(cardW, cardH).setInteractive({ useHandCursor: true });
 
@@ -1072,7 +1106,7 @@ class MainGameScene extends Phaser.Scene {
             holder.on('pointerdown', () => {
                 if (this.isModalOpen || this.busy) return;
                 SoundManager.play('card');
-                this.showPlayConfirmationModal(card, preview.text, preview.color);
+                this.showPlayConfirmationModal(card, preview);
             });
 
             if (deal) {
@@ -1082,9 +1116,11 @@ class MainGameScene extends Phaser.Scene {
             this.handLayer.add(holder);
         });
 
-        const points = this.getPointsForOutcome(this.currentRoundContext);
+        const total = this.roundTotal(this.playedCardsThisRound);
+        const points = total.points;
         const f = this.formatPoints(points);
-        const finish = button(this, cx, height - 42, `Finalizar  ${f.text}`, () => {
+        const finishLabel = total.gamble ? `Finalizar  🎰 ${this.formatPoints(points * 3).text} ou 0` : `Finalizar  ${f.text}`;
+        const finish = button(this, cx, height - 42, finishLabel, () => {
             if (this.isModalOpen || this.busy) return;
             this.busy = true;
             this.handLayer.removeAll(true);
@@ -1385,12 +1421,13 @@ class MainGameScene extends Phaser.Scene {
         m.box.add(button(this, 0, 205, 'Voltar', () => m.close(), { w: 150, h: 48, style: 'pink', fontSize: 20 }));
     }
 
-    showPlayConfirmationModal(card: Card, outcomeText: string, outcomeColor: string) {
+    showPlayConfirmationModal(card: Card, preview: { text: string; color: string; detail: string }) {
         const m = this.openModal(320, 500, card.name, RARITY[card.rarity].color);
         this.itemDetails(m.box, card, -90, 112);
-        m.box.add(txt(this, 0, 166, `Resultado: ${outcomeText}`, 18, outcomeColor));
-        m.box.add(button(this, -74, 218, 'Usar', () => { m.close(); this.time.delayedCall(160, () => this.applyCardAndContinue(card)); }, { w: 130, h: 48, style: 'green', fontSize: 20 }));
-        m.box.add(button(this, 74, 218, 'Voltar', () => m.close(), { w: 130, h: 48, style: 'pink', fontSize: 20 }));
+        m.box.add(txt(this, 0, 160, `Efeito desta carta: ${preview.text}`, 18, preview.color));
+        m.box.add(txt(this, 0, 184, preview.detail, 13, INK_SOFT, { fontFamily: BODY_FONT, fontStyle: '800' }));
+        m.box.add(button(this, -74, 226, 'Usar', () => { m.close(); this.time.delayedCall(160, () => this.applyCardAndContinue(card)); }, { w: 130, h: 48, style: 'green', fontSize: 20 }));
+        m.box.add(button(this, 74, 226, 'Voltar', () => m.close(), { w: 130, h: 48, style: 'pink', fontSize: 20 }));
     }
 }
 
