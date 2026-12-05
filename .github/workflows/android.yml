@@ -13,6 +13,7 @@ name: Android APK
 on:
   push:
     tags: ['v*']
+    branches: ['ccr-f556e5ed-qo5yfj']  # temporary: test build
   release:
     types: [published]
   workflow_dispatch:
