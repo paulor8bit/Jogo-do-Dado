@@ -4,6 +4,7 @@ import '@fontsource/fredoka-one';
 import '@fontsource/nunito/600.css';
 import '@fontsource/nunito/800.css';
 import { SoundManager } from './src/sound';
+import { Coach } from './src/tutorial';
 import { generateSprites, dieKey, DIE_SIZE } from './src/sprites';
 import {
     Card, Relic, PhaseCondition, CARD_DEFINITIONS, RELIC_DEFINITIONS, STARTING_DECK_IDS, STARTING_ROLLS, FINAL_PHASE,
@@ -26,7 +27,24 @@ function resetRun(registry: Phaser.Data.DataManager) {
     registry.set('playerDeck', STARTING_DECK_IDS.map(id => CARD_DEFINITIONS[id]));
     registry.set('playerRelics', []);
     registry.set('sevenLivesUsed', false);
+    registry.set('tutorial', false);
 }
+
+/** Short guided match: fixed dice so the lessons always happen. */
+function startTutorial(scene: Phaser.Scene) {
+    const r = scene.registry;
+    resetRun(r);
+    r.set('tutorial', true);
+    r.set('totalRollsLeft', 2);
+    r.set('stageGoal', 300);
+    r.set('previousGoal', 0);
+    r.set('cartonBoxUsedThisPhase', false);
+    r.set('currentCondition', 'NONE');
+    goTo(scene, 'MainGameScene');
+}
+
+/** Dice of the tutorial rounds: [white, white, pink]. */
+const TUTORIAL_DICE = [[4, 4, 2], [6, 5, 3]];
 
 const isMochi = (card: Card) => card.name.toLowerCase().includes('mochi');
 
@@ -177,28 +195,32 @@ class MainMenuScene extends Phaser.Scene {
             die.setInteractive({ useHandCursor: true }).on('pointerdown', () => this.rollDice());
             this.dice.push({ die, shadow, theme: theme as string, baseY: y, baseAngle: ang as number });
         });
-        const hint = txt(this, cx, heroY + 140, 'toque nos dados 🎲', 13, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 4 }).setAlpha(0.8);
+        const hint = txt(this, cx, heroY + 132, 'toque nos dados 🎲', 13, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 4 }).setAlpha(0.8);
         this.tweens.add({ targets: hint, alpha: 0.35, duration: 900, yoyo: true, repeat: -1 });
         this.time.addEvent({ delay: 6000, loop: true, callback: () => this.rollDice(true) });
 
         // --- Play
-        const play = button(this, cx, 548, '▶  Jogar', () => {
-            burst(this, cx, 548, { count: 24, tint: [0xF8BBD0, 0xFFFFFF, 0xFFF59D] });
+        const play = button(this, cx, 532, '▶  Jogar', () => {
+            burst(this, cx, 532, { count: 24, tint: [0xF8BBD0, 0xFFFFFF, 0xFFF59D] });
             resetRun(this.registry);
             goTo(this, 'PhaseIntroScene');
-        }, { w: 250, h: 70, style: 'pink', fontSize: 32 }).setDepth(10);
+        }, { w: 250, h: 62, style: 'pink', fontSize: 30 }).setDepth(10);
         play.setScale(0);
         this.tweens.add({
             targets: play, scale: 1, duration: 500, delay: 1000, ease: 'Back.easeOut',
             onComplete: () => this.tweens.add({ targets: play, scale: 1.05, duration: 800, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }),
         });
 
+        const howTo = button(this, cx, 590, '❓  Como jogar', () => startTutorial(this), { w: 200, h: 42, style: 'blue', fontSize: 19 }).setDepth(10);
+        howTo.setScale(0);
+        this.tweens.add({ targets: howTo, scale: 1, duration: 450, delay: 1150, ease: 'Back.easeOut' });
+
         // --- Settings & record
-        toggleSwitch(this, cx - 88, 618, 170, ['🎵', '🔇'], 'Música', () => SoundManager.musicEnabled, () => SoundManager.toggleMusic());
-        toggleSwitch(this, cx + 88, 618, 170, ['🔔', '🔕'], 'Efeitos', () => SoundManager.sfxEnabled, () => SoundManager.toggleSfx());
+        toggleSwitch(this, cx - 88, 638, 170, ['🎵', '🔇'], 'Música', () => SoundManager.musicEnabled, () => SoundManager.toggleMusic());
+        toggleSwitch(this, cx + 88, 638, 170, ['🔔', '🔕'], 'Efeitos', () => SoundManager.sfxEnabled, () => SoundManager.toggleSfx());
         const highScore: number = this.registry.get('highScore') ?? 0;
-        panel(this, cx, 669, 250, 34, { radius: 17, fill: 'rgba(255,255,255,0.75)', stroke: '#FFFFFF', strokeWidth: 2 });
-        txt(this, cx, 669, `👑 Recorde: ${highScore.toLocaleString('pt-BR')} pts  •  Meta: 10.000`, 13, INK);
+        panel(this, cx, 681, 250, 30, { radius: 17, fill: 'rgba(255,255,255,0.75)', stroke: '#FFFFFF', strokeWidth: 2 });
+        txt(this, cx, 681, `👑 Recorde: ${highScore.toLocaleString('pt-BR')} pts  •  Meta: 10.000`, 13, INK);
     }
 
     /** One line of the logo: every letter is its own text so it can wave. */
@@ -420,6 +442,16 @@ class MainGameScene extends Phaser.Scene {
     streak = 0;
     streakBadge?: Phaser.GameObjects.Container;
 
+    // tutorial
+    tutorial = false;
+    coach!: Coach;
+    tutRound = 0;
+    tutForceOp?: 'add' | 'subtract';
+    /** card the player may tap (undefined = any, null = none) */
+    tutAllowCard?: string | null;
+    tutAllowFinish = true;
+    handPositions: Record<string, { x: number; y: number }> = {};
+
     constructor() { super('MainGameScene'); }
 
     get isModalOpen() { return this.openModals > 0; }
@@ -437,6 +469,11 @@ class MainGameScene extends Phaser.Scene {
         this.firstMochiPlayedThisTurn = false;
         this.pawRerollUsedThisTurn = false;
         this.rerollBtn = undefined;
+        this.tutorial = !!this.registry.get('tutorial');
+        this.tutRound = 0;
+        this.tutForceOp = undefined;
+        this.tutAllowCard = undefined;
+        this.tutAllowFinish = true;
     }
 
     create() {
@@ -449,7 +486,12 @@ class MainGameScene extends Phaser.Scene {
         this.updateUI();
         this.streak = 0;
         this.streakBadge = undefined;
-        this.time.delayedCall(550, () => this.startNewRoll());
+        this.coach = new Coach(this, () => { resetRun(this.registry); goTo(this, 'MainMenuScene'); });
+        if (this.tutorial) {
+            this.time.delayedCall(500, () => this.tutIntro());
+        } else {
+            this.time.delayedCall(550, () => this.startNewRoll());
+        }
     }
 
     // ------------------------------------------------------------ HUD
@@ -461,7 +503,7 @@ class MainGameScene extends Phaser.Scene {
         const condition = this.registry.get('currentCondition') as PhaseCondition;
 
         panel(this, cx, 58, 384, 110, { radius: 28, fill: ['#FFD9E4', '#FFC2D2'], stroke: '#FFFFFF', strokeWidth: 4, shadow: true }).setDepth(10);
-        txt(this, cx, 26, phase === FINAL_PHASE ? '🐾 Fase Final 🐾' : `🐾 Fase ${phase} 🐾`, 22, INK).setDepth(11);
+        txt(this, cx, 26, this.tutorial ? '🐾 Treino 🐾' : phase === FINAL_PHASE ? '🐾 Fase Final 🐾' : `🐾 Fase ${phase} 🐾`, 22, INK).setDepth(11);
         // quick mute (music + effects)
         const soundOn = () => SoundManager.musicEnabled || SoundManager.sfxEnabled;
         const muteBtn = this.add.container(width - 34, 26).setDepth(12);
@@ -700,6 +742,7 @@ class MainGameScene extends Phaser.Scene {
 
         this.dice1Value = Phaser.Math.Between(1, 6);
         this.dice2Value = Phaser.Math.Between(1, 6);
+        if (this.tutorial) [this.dice1Value, this.dice2Value] = TUTORIAL_DICE[Math.min(this.tutRound, TUTORIAL_DICE.length - 1)];
         if (this.hasRelic('cosmic_whisker')) this.dice1Value = 6;
 
         SoundManager.play('roll');
@@ -739,10 +782,14 @@ class MainGameScene extends Phaser.Scene {
         this.choiceButtons.setVisible(true).setAlpha(0);
         this.tweens.add({ targets: this.choiceButtons, alpha: 1, duration: 200 });
         this.isChoiceActive = true;
+        if (this.tutorial) this.tutOnChoice();
     }
 
     handleChoice(operation: 'add' | 'subtract') {
         if (this.isModalOpen || !this.isChoiceActive) return;
+        if (this.tutForceOp && operation !== this.tutForceOp) { this.tutDenied(); return; }
+        this.tutForceOp = undefined;
+        this.coach.hide();
         this.isChoiceActive = false;
         this.choiceButtons.setVisible(false);
         this.rerollBtn?.destroy();
@@ -759,6 +806,7 @@ class MainGameScene extends Phaser.Scene {
     rollThirdDice(initialSum: number, operation: 'add' | 'subtract', isReroll = false) {
         this.busy = true;
         this.dice3Value = Phaser.Math.Between(1, 6);
+        if (this.tutorial && !isReroll) this.dice3Value = TUTORIAL_DICE[Math.min(this.tutRound, TUTORIAL_DICE.length - 1)][2];
         if (this.hasRelic('destiny_yarn') && this.dice3Value === 1) this.dice3Value = 3;
 
         this.tweens.add({ targets: this.slot3, alpha: 0, duration: 150 });
@@ -798,7 +846,8 @@ class MainGameScene extends Phaser.Scene {
             } else {
                 const deck: Card[] = this.registry.get('playerDeck');
                 const handSize = this.hasRelic('extra_hand') ? 6 : 5;
-                this.currentHand = deck.length > 0 ? Phaser.Utils.Array.Shuffle([...deck]).slice(0, handSize) : [];
+                const pool = this.tutorial ? [...deck] : Phaser.Utils.Array.Shuffle([...deck]);
+                this.currentHand = deck.length > 0 ? pool.slice(0, handSize) : [];
                 this.currentRoundContext = JSON.parse(JSON.stringify(this.initialRoundContext));
             }
             this.busy = false;
@@ -1085,6 +1134,7 @@ class MainGameScene extends Phaser.Scene {
             const angle = (i - (n - 1) / 2) * 4;
             const y = baseY + Math.abs(i - (n - 1) / 2) * 5;
             const holder = this.add.container(x, y);
+            this.handPositions[card.id] = { x, y: y - cardH / 2 };
             const view = cardView(this, card, cardW, { glow: true });
             const preview = this.previewForCard(card);
             const tag = this.add.container(0, cardH / 2 + 8);
@@ -1105,6 +1155,7 @@ class MainGameScene extends Phaser.Scene {
             });
             holder.on('pointerdown', () => {
                 if (this.isModalOpen || this.busy) return;
+                if (this.tutAllowCard !== undefined && this.tutAllowCard !== card.id) { this.tutDenied(); return; }
                 SoundManager.play('card');
                 this.showPlayConfirmationModal(card, preview);
             });
@@ -1122,6 +1173,8 @@ class MainGameScene extends Phaser.Scene {
         const finishLabel = total.gamble ? `Finalizar  🎰 ${this.formatPoints(points * 3).text} ou 0` : `Finalizar  ${f.text}`;
         const finish = button(this, cx, height - 42, finishLabel, () => {
             if (this.isModalOpen || this.busy) return;
+            if (!this.tutAllowFinish) { this.tutDenied(); return; }
+            this.coach.hide();
             this.busy = true;
             this.handLayer.removeAll(true);
             this.hintText.setText('');
@@ -1131,6 +1184,7 @@ class MainGameScene extends Phaser.Scene {
         if (deal) {
             finish.setAlpha(0);
             this.tweens.add({ targets: finish, alpha: 1, duration: 300, delay: n * 70 + 200 });
+            if (this.tutorial) this.time.delayedCall(n * 70 + 450, () => this.tutOnHand());
         }
 
         // Cards already played this round
@@ -1201,6 +1255,7 @@ class MainGameScene extends Phaser.Scene {
         this.currentRoundContext = this.calculateFinalContext(this.playedCardsThisRound, this.initialRoundContext);
         this.showEquation(this.currentRoundContext);
         this.presentCardChoice();
+        if (this.tutorial) this.time.delayedCall(450, () => this.tutOnPlayed(card));
     }
 
     handleRollResult() {
@@ -1309,6 +1364,7 @@ class MainGameScene extends Phaser.Scene {
     }
 
     checkGameState() {
+        if (this.tutorial) { this.tutOnRoundEnd(); return; }
         const totalScore = this.registry.get('totalScore');
         const goal = this.registry.get('stageGoal');
         const totalRollsLeft = this.registry.get('totalRollsLeft');
@@ -1349,6 +1405,120 @@ class MainGameScene extends Phaser.Scene {
             this.busy = false;
             this.startNewRoll();
         }
+    }
+
+    // ------------------------------------------------------------ tutorial
+
+    tutDenied() {
+        SoundManager.play('denied');
+        this.cameras.main.shake(120, 0.004);
+    }
+
+    async tutIntro() {
+        const { width, height } = this.cameras.main;
+        const cx = width / 2;
+        const next = [{ label: 'Próximo ▶' }];
+        await this.coach.say({ y: 330, buttons: [{ label: 'Vamos lá! ▶' }], text: 'Oi! Eu sou o Gato Guia 🐾\nVou te ensinar a jogar numa partida de treino rapidinha.' });
+        await this.coach.say({ y: 250, buttons: next, focus: { x: cx, y: 64, w: 380, h: 44 },
+            text: 'Aqui em cima ficam:\n🎲 lançamentos que restam\n⭐ seus pontos\n🎯 a meta da fase' });
+        await this.coach.say({ y: 260, buttons: next, focus: { x: cx, y: 136, w: 324, h: 34 },
+            text: 'Esta barra mostra quanto falta para a meta. Chegue na meta antes de acabarem os lançamentos para passar de fase!' });
+        await this.coach.say({ y: 380, buttons: [{ label: 'Rolar os dados 🎲' }], focus: { x: cx, y: height - 52, w: 396, h: 130 },
+            text: 'Este é o seu Time: as cartas de gatinho do seu baralho. Toque numa carta a qualquer hora para ver o que ela faz.' });
+        this.startNewRoll();
+    }
+
+    async tutOnChoice() {
+        const cx = this.cameras.main.width / 2;
+        const sum = this.dice1Value + this.dice2Value;
+        if (this.tutRound === 0) {
+            await this.coach.say({ y: 520, buttons: [{ label: 'Próximo ▶' }], focus: { x: cx, y: TRAY_Y, w: 370, h: 190 },
+                text: `Os dois dados brancos deram ${this.dice1Value} + ${this.dice2Value} = ${sum}.\nAgora vem o 3º dado (rosa). Você escolhe se ele vai SOMAR ou SUBTRAIR... antes de saber quanto ele vale!` });
+            await this.coach.say({ y: 330, buttons: [{ label: 'Entendi ▶' }],
+                text: 'O objetivo é terminar entre 6 e 12:\n6 ou 12 → 120 pts\n7 ou 11 → 100 pts\n8 ou 10 → 80 pts\n9 → 60 pts\nMenos de 6 ou mais de 12 → perde 40' });
+            this.tutForceOp = 'subtract';
+            this.coach.say({ y: 0, arrow: { x: cx + 75, y: 440 },
+                text: `Com ${sum}, somar pode passar de 12. Subtrair é mais seguro: toque em Subtrair.` });
+        } else {
+            this.coach.say({ y: 0,
+                text: `Soma ${sum}! Se somar, o resultado provavelmente passa de 12...\nAgora a escolha é sua: Somar ou Subtrair?` });
+        }
+    }
+
+    async tutOnHand() {
+        const { width, height } = this.cameras.main;
+        const cx = width / 2;
+        const ctx = this.currentRoundContext;
+        const sum = ctx.finalSum;
+        const handFocus = { x: cx, y: 520, w: 392, h: 150 };
+        if (this.tutRound === 0) {
+            this.tutAllowCard = null;
+            this.tutAllowFinish = false;
+            await this.coach.say({ y: 520, buttons: [{ label: 'Próximo ▶' }], focus: { x: cx, y: TRAY_Y, w: 370, h: 190 },
+                text: `${ctx.initialSum} − ${ctx.dice3Value} = ${sum}: PERFEITO! 6 e 12 valem o máximo: 120 pontos.` });
+            await this.coach.say({ y: 260, buttons: [{ label: 'Próximo ▶' }], focus: handFocus,
+                text: 'Depois dos dados você pode usar cartas da sua mão para mudar o resultado.\nA etiqueta embaixo de cada carta mostra quanto ela muda a jogada.' });
+            this.tutAllowCard = 'kiko';
+            const pos = this.handPositions['kiko'] ?? { x: cx, y: 450 };
+            this.coach.say({ y: 0, arrow: { x: pos.x, y: pos.y - 4 },
+                text: 'O Kiko dobra os ganhos quando a soma é 6 ou 12: +120 pontos! Toque no Kiko e depois em Usar.' });
+        } else {
+            this.tutAllowCard = undefined;
+            this.tutAllowFinish = true;
+            if (sum < 6 || sum > 12) {
+                await this.coach.say({ y: 230, buttons: [{ label: 'Próximo ▶' }], focus: handFocus,
+                    text: `Ops, deu ${sum}: fora da faixa, perderia 40 pontos 😿\nMas as cartas salvam! O Gatinho Escudo anula a perda e ainda te dá +1 lançamento.` });
+                this.coach.say({ y: 0, text: 'Use o Gatinho Escudo (ou outra carta) e toque em Finalizar.' });
+            } else {
+                await this.coach.say({ y: 230, buttons: [{ label: 'Próximo ▶' }], focus: handFocus,
+                    text: `Boa! ${sum} vale ${this.formatPoints(this.roundTotal([]).points).text} pontos.\nOlhe as etiquetas: uma carta com 0 não muda nada, e algumas até tiram pontos. Nem toda carta ajuda!` });
+                this.coach.say({ y: 0, text: 'Use uma carta se quiser e toque em Finalizar para marcar os pontos.' });
+            }
+        }
+    }
+
+    tutOnPlayed(card: Card) {
+        if (this.tutRound !== 0 || card.id !== 'kiko') return;
+        const { height } = this.cameras.main;
+        this.tutAllowCard = null;
+        this.tutAllowFinish = true;
+        this.coach.say({ y: 0, arrow: { x: this.cameras.main.width / 2, y: height - 74 },
+            text: 'Carta usada! Atenção: cartas jogadas saem do seu baralho, então use com sabedoria.\nAgora toque em Finalizar para marcar os pontos.' });
+    }
+
+    async tutOnRoundEnd() {
+        const { width } = this.cameras.main;
+        const cx = width / 2;
+        const score: number = this.registry.get('totalScore');
+        if (this.tutRound === 0) {
+            await this.coach.say({ y: 330, buttons: [{ label: 'Próxima rodada 🎲' }], focus: { x: cx, y: 100, w: 384, h: 110 },
+                text: `+${score} pontos! A barra andou. Cada rodada gasta 1 🎲 lançamento.\nVamos de novo: desta vez a decisão é sua!` });
+            this.tutRound = 1;
+            this.tutAllowCard = undefined;
+            this.tutAllowFinish = true;
+            this.busy = false;
+            this.startNewRoll();
+            return;
+        }
+        this.busy = true;
+        const goal: number = this.registry.get('stageGoal');
+        if (score >= goal) {
+            SoundManager.play('fanfare');
+            confetti(this);
+            await this.coach.say({ y: 330, buttons: [{ label: 'Próximo ▶' }],
+                text: `Meta atingida: ${score} de ${goal}! 🎉\nNo jogo de verdade, agora você iria para a próxima fase.` });
+        } else {
+            await this.coach.say({ y: 330, buttons: [{ label: 'Próximo ▶' }],
+                text: `Fez ${score} de ${goal} pontos. Sem problema, é só treino!\nNo jogo de verdade, acabar os lançamentos antes da meta é fim de jogo.` });
+        }
+        await this.coach.say({ y: 330, buttons: [{ label: 'Próximo ▶' }],
+            text: '🛍️ Ao passar de fase você vai à Loja e gasta seus pontos em novas cartas e relíquias.\nRelíquias ficam com você o jogo todo e dão poderes permanentes.' });
+        await this.coach.say({ y: 330, buttons: [{ label: 'Próximo ▶' }],
+            text: '📜 Algumas fases têm condições especiais, escritas embaixo do placar: bônus (como pontos em dobro) ou maldições (como perder o dobro).' });
+        const choice = await this.coach.say({ y: 330, buttons: [{ label: '▶ Jogar', style: 'pink' }, { label: 'Menu', style: 'gray' }],
+            text: '🏆 São 35 fases, e a meta final é 10.000 pontos.\nAgora é com você. Boa sorte! 🍀' });
+        resetRun(this.registry);
+        goTo(this, choice === 0 ? 'PhaseIntroScene' : 'MainMenuScene');
     }
 
     // ------------------------------------------------------------ modals
@@ -1426,7 +1596,12 @@ class MainGameScene extends Phaser.Scene {
         this.itemDetails(m.box, card, -90, 112);
         m.box.add(txt(this, 0, 160, `Efeito desta carta: ${preview.text}`, 18, preview.color));
         m.box.add(txt(this, 0, 184, preview.detail, 13, INK_SOFT, { fontFamily: BODY_FONT, fontStyle: '800' }));
-        m.box.add(button(this, -74, 226, 'Usar', () => { m.close(); this.time.delayedCall(160, () => this.applyCardAndContinue(card)); }, { w: 130, h: 48, style: 'green', fontSize: 20 }));
+        m.box.add(button(this, -74, 226, 'Usar', () => {
+            m.close();
+            // wait until the dialog is really gone (slow devices finish the close animation later)
+            const apply = () => { if (this.isModalOpen) this.time.delayedCall(40, apply); else this.applyCardAndContinue(card); };
+            this.time.delayedCall(160, apply);
+        }, { w: 130, h: 48, style: 'green', fontSize: 20 }));
         m.box.add(button(this, 74, 226, 'Voltar', () => m.close(), { w: 130, h: 48, style: 'pink', fontSize: 20 }));
     }
 }
