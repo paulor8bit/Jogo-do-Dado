@@ -1,0 +1,10 @@
+{
+  "appId": "com.paulor8bit.jogododado",
+  "appName": "Jogo do Dado",
+  "webDir": "dist",
+  "backgroundColor": "#FFE9EF",
+  "android": {
+    "backgroundColor": "#FFE9EF",
+    "allowMixedContent": false
+  }
+}

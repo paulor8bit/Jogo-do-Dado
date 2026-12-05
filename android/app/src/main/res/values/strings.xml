@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Jogo do Dado</string>
+    <string name="title_activity_main">Jogo do Dado</string>
+    <string name="package_name">com.paulor8bit.jogododado</string>
+    <string name="custom_url_scheme">com.paulor8bit.jogododado</string>
+</resources>

@@ -1,4 +1,8 @@
 import Phaser from 'phaser';
+// Fonts bundled with the game (works offline, e.g. in the Android app)
+import '@fontsource/fredoka-one';
+import '@fontsource/nunito/600.css';
+import '@fontsource/nunito/800.css';
 import { SoundManager } from './src/sound';
 import { generateSprites, dieKey, DIE_SIZE } from './src/sprites';
 import {

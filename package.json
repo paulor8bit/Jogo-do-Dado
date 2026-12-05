@@ -9,6 +9,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^9.1.0",
+    "@fontsource/fredoka-one": "^5.3.0",
+    "@fontsource/nunito": "^5.3.0",
     "phaser": "^3.90.0",
     "react": "^19.1.0"
   },

@@ -147,3 +147,16 @@ O jogo está no ar e pode ser acessado através dos links abaixo:
 
 *   **Vercel:** **🚀 [jogododado.vercel.app](https://jogododado.vercel.app) 🚀**
 *   jogo-do-dado.surge.sh
+
+## App Android (APK)
+
+O projeto Android fica em `android/` (gerado com [Capacitor](https://capacitorjs.com/)).
+O APK é compilado pelo GitHub Actions (`.github/workflows/android.yml`):
+
+* **Nova versão:** crie e envie uma tag, por exemplo `git tag v1.1.0 && git push origin v1.1.0`.
+  O workflow gera o APK e cria um **Release** com o arquivo para download.
+* **Compilar localmente** (precisa do Android Studio/SDK): `npm run build && npx cap sync android`,
+  depois `cd android && ./gradlew assembleRelease`.
+
+Para manter a mesma assinatura entre versões (o app atualiza sem desinstalar), cadastre os secrets
+`ANDROID_KEYSTORE_BASE64` e `ANDROID_KEYSTORE_PASSWORD` no repositório (alias da chave: `jogododado`).
