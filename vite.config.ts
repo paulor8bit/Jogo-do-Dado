@@ -25,6 +25,8 @@ function copyRuntimeAssets(): Plugin {
 }
 
 export default defineConfig({
+  // relative paths: the game works from any folder/host (Surge, Vercel, artifact...)
+  base: './',
   server: {
     port: 3000,
     host: '0.0.0.0',
