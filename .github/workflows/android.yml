@@ -1,7 +1,7 @@
 name: Android APK
 
 # Builds the Android app (Capacitor) and publishes the APK.
-# - Push a tag like v1.0.0  -> creates a GitHub Release with the APK attached.
+# - Push a tag like v1.0.0, or publish a Release -> the APK is attached to the Release.
 # - Run manually            -> APK available as a workflow artifact.
 #
 # Optional signing key (keeps the same signature across versions, so updates
@@ -13,10 +13,16 @@ name: Android APK
 on:
   push:
     tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   apk:
