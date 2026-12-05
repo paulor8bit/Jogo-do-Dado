@@ -98,7 +98,6 @@ class PreloadScene extends Phaser.Scene {
         this.load.image('fundo_fase', 'tela/fase/background.png');
         this.load.image('fundo_loja', 'tela/shop/background.png');
         this.load.image('btn_proxima', 'tela/shop/proxima.png');
-        this.load.image('menu_full', 'assets/menu_full.png');
         this.load.image('gato_meta', 'assets/sprites/gato_meta.png');
         this.load.image('patinha_meta', 'tela/meta/patinha.png');
         this.load.image('btn_baralho', 'tela/fase/baralho.png');
@@ -124,57 +123,142 @@ class PreloadScene extends Phaser.Scene {
 // ============================================================ Main menu
 
 class MainMenuScene extends Phaser.Scene {
+    dice: { die: Phaser.GameObjects.Image; shadow: Phaser.GameObjects.Image; theme: string; baseY: number; baseAngle: number }[] = [];
+    rolling = false;
+
     constructor() { super('MainMenuScene'); }
 
     create() {
         enterScene(this);
         const { width, height } = this.cameras.main;
         const cx = width / 2;
-        const menu = this.add.image(cx, height / 2, 'menu_full').setDisplaySize(width, height);
-        const sx = menu.width / width;
-        const sy = menu.height / height;
+        this.rolling = false;
 
-        ambient(this, 'fx_star', [0xFFF59D, 0xFFFFFF, 0xF8BBD0], 0.9, 2);
+        // --- Background: warm gradient, dots, soft lights, floating paws
+        this.add.image(0, 0, 'bg_menu').setOrigin(0).setDisplaySize(width, height);
+        this.add.tileSprite(0, 0, width, height, 'bg_dots').setOrigin(0).setAlpha(0.9);
+        const rays = this.add.image(cx, 300, 'fx_rays').setScale(2.6).setAlpha(0.35);
+        this.tweens.add({ targets: rays, angle: 360, duration: 40000, repeat: -1 });
+        [[60, 120, 0xFFF59D], [350, 260, 0xB3E5FC], [80, 520, 0xF8BBD0], [330, 600, 0xFFE0B2]].forEach(([x, y, t], i) => {
+            const g = this.add.image(x, y, 'fx_glow').setTint(t).setScale(3.2).setAlpha(0.55);
+            this.tweens.add({ targets: g, x: x + 20, y: y - 15, duration: 3000 + i * 500, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        });
+        ambient(this, 'fx_paw', [0xF48FB1, 0xFFFFFF], 0.55);
+        ambient(this, 'fx_star', [0xFFF59D, 0xFFFFFF], 0.8, 2);
 
-        // The play button is part of the illustration: cut it out as its own sprite so it can animate.
-        const tex = this.textures.get('menu_full');
-        if (!tex.has('playBtn')) tex.add('playBtn', 0, Math.round(44 * sx), Math.round(424 * sy), Math.round(312 * sx), Math.round(96 * sy));
-        const glow = this.add.image(cx, 473, 'fx_glow').setTint(0xF8BBD0).setDisplaySize(380, 150).setAlpha(0.6).setDepth(3);
-        this.tweens.add({ targets: glow, alpha: 0.2, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-        const playBtn = this.add.image(cx, 472, 'menu_full', 'playBtn').setDisplaySize(312, 96).setDepth(4);
-        const baseScale = playBtn.scaleX;
-        const breathe = this.tweens.add({ targets: playBtn, scale: baseScale * 1.04, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        // --- Title: letter by letter, wavy
+        this.makeTitleLine('Jogo do', cx, 92, 50, 0);
+        this.makeTitleLine('Dado', cx, 160, 96, 7);
+        const tagline = txt(this, cx, 222, 'Role os dados, junte gatinhos!', 16, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 5 });
+        tagline.setAlpha(0);
+        this.tweens.add({ targets: tagline, alpha: 1, delay: 900, duration: 500 });
 
-        // Shine sweeping across the button
-        const shine = this.add.image(40, 472, 'fx_glow').setDisplaySize(50, 110).setAlpha(0.7).setBlendMode(Phaser.BlendModes.ADD).setDepth(5);
-        const maskShape = this.make.graphics({}, false).fillRoundedRect(cx - 150, 430, 300, 82, 41);
-        shine.setMask(maskShape.createGeometryMask());
-        this.tweens.add({ targets: shine, x: 360, duration: 900, repeat: -1, repeatDelay: 1800, ease: 'Sine.easeInOut' });
-
-        playBtn.setInteractive({ useHandCursor: true });
-        playBtn.on('pointerover', () => { breathe.pause(); this.tweens.add({ targets: playBtn, scale: baseScale * 1.08, duration: 150, ease: 'Back.easeOut' }); });
-        playBtn.on('pointerout', () => { this.tweens.add({ targets: playBtn, scale: baseScale, duration: 150, onComplete: () => breathe.resume() }); });
-        playBtn.on('pointerdown', () => {
-            SoundManager.play('click');
-            burst(this, cx, 472, { count: 24, tint: [0xF8BBD0, 0xFFFFFF, 0xCE93D8] });
-            this.tweens.add({
-                targets: playBtn, scale: baseScale * 0.94, duration: 80, yoyo: true,
-                onComplete: () => { resetRun(this.registry); goTo(this, 'PhaseIntroScene'); },
-            });
+        // --- Hero: fan of cards + three big dice you can roll
+        const heroY = 360;
+        const fan = ['kiko', 'rei_gatinho', 'jujuba'];
+        fan.forEach((id, i) => {
+            const card = cardView(this, CARD_DEFINITIONS[id], 96, { shadow: false, glow: i === 1 });
+            const angle = (i - 1) * 16;
+            card.setPosition(cx + (i - 1) * 74, heroY - 30 + Math.abs(i - 1) * 14).setAngle(angle).setDepth(3);
+            card.setScale(0);
+            this.tweens.add({ targets: card, scale: 1, duration: 500, delay: 300 + i * 120, ease: 'Back.easeOut' });
+            this.tweens.add({ targets: card, angle: angle + (i - 1 || 1) * 3, y: card.y - 6, duration: 1800 + i * 300, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: 900 });
         });
 
-        // Goal hint
-        const goal = txt(this, cx, 410, 'Chegue a 10.000 pontos para vencer!', 15, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 5 }).setDepth(6);
-        this.tweens.add({ targets: goal, alpha: 0.35, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        this.dice = [];
+        [[-92, 'white', -14], [0, 'pink', 6], [92, 'white', 16]].forEach(([dx, theme, ang], i) => {
+            const x = cx + (dx as number), y = heroY + 70 + (i === 1 ? 14 : 0);
+            const shadow = this.add.image(x, y + 46, 'fx_shadow').setDisplaySize(96, 26).setDepth(4);
+            const die = this.add.image(x, y, dieKey(theme as string, [5, 6, 3][i])).setScale(0.72).setAngle(ang as number).setDepth(5);
+            die.setScale(0);
+            this.tweens.add({ targets: die, scale: 0.72, duration: 500, delay: 650 + i * 120, ease: 'Back.easeOut' });
+            this.tweens.add({ targets: die, y: y - 10, duration: 1400 + i * 200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: 1200 });
+            this.tweens.add({ targets: shadow, displayWidth: 80, duration: 1400 + i * 200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: 1200 });
+            die.setInteractive({ useHandCursor: true }).on('pointerdown', () => this.rollDice());
+            this.dice.push({ die, shadow, theme: theme as string, baseY: y, baseAngle: ang as number });
+        });
+        const hint = txt(this, cx, heroY + 140, 'toque nos dados 🎲', 13, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 4 }).setAlpha(0.8);
+        this.tweens.add({ targets: hint, alpha: 0.35, duration: 900, yoyo: true, repeat: -1 });
+        this.time.addEvent({ delay: 6000, loop: true, callback: () => this.rollDice(true) });
 
-        // Music / effects toggles (drawn over the illustration's original switch)
-        panel(this, cx, 557, 300, 40, { radius: 20, fill: '#FCEFE2' }).setDepth(5);
-        toggleSwitch(this, cx - 88, 557, 170, ['🎵', '🔇'], 'Música', () => SoundManager.musicEnabled, () => SoundManager.toggleMusic());
-        toggleSwitch(this, cx + 88, 557, 170, ['🔔', '🔕'], 'Efeitos', () => SoundManager.sfxEnabled, () => SoundManager.toggleSfx());
+        // --- Play
+        const play = button(this, cx, 548, '▶  Jogar', () => {
+            burst(this, cx, 548, { count: 24, tint: [0xF8BBD0, 0xFFFFFF, 0xFFF59D] });
+            resetRun(this.registry);
+            goTo(this, 'PhaseIntroScene');
+        }, { w: 250, h: 70, style: 'pink', fontSize: 32 }).setDepth(10);
+        play.setScale(0);
+        this.tweens.add({
+            targets: play, scale: 1, duration: 500, delay: 1000, ease: 'Back.easeOut',
+            onComplete: () => this.tweens.add({ targets: play, scale: 1.05, duration: 800, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' }),
+        });
 
-        // Record
-        const highScore = this.registry.get('highScore') ?? 0;
-        txt(this, cx + 18, 646, `Recorde: ${highScore.toLocaleString('pt-BR')} pontos`, 18, '#8B4513').setDepth(6);
+        // --- Settings & record
+        toggleSwitch(this, cx - 88, 618, 170, ['🎵', '🔇'], 'Música', () => SoundManager.musicEnabled, () => SoundManager.toggleMusic());
+        toggleSwitch(this, cx + 88, 618, 170, ['🔔', '🔕'], 'Efeitos', () => SoundManager.sfxEnabled, () => SoundManager.toggleSfx());
+        const highScore: number = this.registry.get('highScore') ?? 0;
+        panel(this, cx, 669, 250, 34, { radius: 17, fill: 'rgba(255,255,255,0.75)', stroke: '#FFFFFF', strokeWidth: 2 });
+        txt(this, cx, 669, `👑 Recorde: ${highScore.toLocaleString('pt-BR')} pts  •  Meta: 10.000`, 13, INK);
+    }
+
+    /** One line of the logo: every letter is its own text so it can wave. */
+    makeTitleLine(text: string, cx: number, y: number, size: number, seed: number) {
+        const style: Phaser.Types.GameObjects.Text.TextStyle = { fontFamily: FONT, fontSize: `${size}px`, color: '#FF8FAB', stroke: '#FFFFFF', strokeThickness: Math.round(size * 0.2) };
+        const letters = [...text];
+        const measure = this.add.text(0, 0, 'x', style).setVisible(false);
+        const widths = letters.map(ch => { measure.setText(ch === ' ' ? 'i' : ch); return measure.width - style.strokeThickness! * 0.75; });
+        measure.destroy();
+        const total = widths.reduce((a, b) => a + b, 0);
+        let x = cx - total / 2;
+        const colors = [['#FFB3C6', '#FF6F91'], ['#FFD180', '#FF9F43'], ['#B3E5FC', '#4FB3E8'], ['#C5E1A5', '#7CB342'], ['#E1BEE7', '#AB47BC']];
+        letters.forEach((ch, i) => {
+            const w = widths[i];
+            if (ch !== ' ') {
+                const lx = x + w / 2;
+                // chunky 3D depth
+                const depth = this.add.text(lx, y + size * 0.07, ch, { ...style, color: '#C2185B', stroke: '#C2185B' }).setOrigin(0.5).setAlpha(0.35);
+                const t = this.add.text(lx, y, ch, style).setOrigin(0.5);
+                gradientText(t, colors[(i + seed) % colors.length]);
+                const angle = Phaser.Math.Between(-7, 7);
+                [depth, t].forEach(o => o.setAngle(angle).setScale(0).setDepth(6));
+                this.tweens.add({ targets: [depth, t], scale: 1, duration: 450, delay: 80 + (i + seed) * 60, ease: 'Back.easeOut' });
+                this.tweens.add({ targets: [depth, t], y: `-=${size * 0.1}`, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: 600 + (i + seed) * 110 });
+                t.setInteractive().on('pointerdown', () => {
+                    SoundManager.playScaleNote(i + seed);
+                    this.tweens.add({ targets: [depth, t], angle: angle + 360, duration: 500, ease: 'Back.easeOut', onComplete: () => [depth, t].forEach(o => o.setAngle(angle)) });
+                });
+            }
+            x += w;
+        });
+    }
+
+    /** Tumble the three big dice (tap or idle animation). */
+    rollDice(quiet = false) {
+        if (this.rolling) return;
+        this.rolling = true;
+        if (!quiet) SoundManager.play('roll');
+        const results = this.dice.map(() => Phaser.Math.Between(1, 6));
+        this.dice.forEach((d, i) => {
+            const swap = this.time.addEvent({ delay: 60, repeat: 9, callback: () => d.die.setTexture(dieKey(d.theme, Phaser.Math.Between(1, 6))) });
+            this.tweens.add({
+                targets: d.die, angle: d.baseAngle + 720 * (i % 2 ? -1 : 1), duration: 700, delay: i * 80, ease: 'Cubic.easeOut',
+                onComplete: () => {
+                    swap.remove();
+                    d.die.setTexture(dieKey(d.theme, results[i])).setAngle(d.baseAngle);
+                    if (!quiet) SoundManager.play('land', { pitch: [0.9, 1.05, 1.25][i] });
+                    burst(this, d.die.x, d.die.y + 30, { texture: 'fx_glow', count: 6, speed: [30, 80], scale: [0.5, 0], lifespan: 350, tint: [0xFFFFFF] });
+                    if (i === this.dice.length - 1) {
+                        this.rolling = false;
+                        const sum = results.reduce((a, b) => a + b, 0);
+                        if (!quiet && sum >= 6 && sum <= 12) {
+                            SoundManager.playScaleNote(sum - 4);
+                            floatText(this, this.cameras.main.width / 2, 300, `${sum}! ✔`, POSITIVE, 30);
+                        }
+                    }
+                },
+            });
+            this.tweens.add({ targets: d.die, y: d.baseY - 60, duration: 300, delay: i * 80, yoyo: true, ease: 'Quad.easeOut' });
+        });
     }
 }
 

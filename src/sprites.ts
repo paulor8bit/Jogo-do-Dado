@@ -274,6 +274,16 @@ export function generateSprites(scene: Phaser.Scene) {
         ctx.beginPath(); ctx.arc(64, 64, 50, 0, Math.PI * 2); ctx.stroke();
     });
 
+    // Menu background gradient
+    canvasTexture(scene, 'bg_menu', 400, 700, ctx => {
+        const g = ctx.createLinearGradient(0, 0, 0, 700);
+        g.addColorStop(0, '#FFD3E2');
+        g.addColorStop(0.55, '#FFE6EC');
+        g.addColorStop(1, '#FFE9D2');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 400, 700);
+    });
+
     // Polka dot overlay tile
     canvasTexture(scene, 'bg_dots', 40, 40, ctx => {
         ctx.fillStyle = 'rgba(255,255,255,0.45)';

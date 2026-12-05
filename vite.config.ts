@@ -8,7 +8,7 @@ import { defineConfig, Plugin } from 'vite';
  * The original high-resolution card artwork (assets/*.png) is skipped: the game
  * uses the optimized sprites in assets/cards/.
  */
-const RUNTIME_ASSETS = ['tela', 'assets/cards', 'assets/sprites', 'assets/menu_full.png', 'assets/fundo.jpg', 'assets/gamemusic.mp3'];
+const RUNTIME_ASSETS = ['tela', 'assets/cards', 'assets/sprites', 'assets/fundo.jpg', 'assets/gamemusic.mp3'];
 
 function copyRuntimeAssets(): Plugin {
   return {
