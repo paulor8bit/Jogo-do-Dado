@@ -2,7 +2,7 @@ name: Android APK
 
 # Builds the Android app (Capacitor) and publishes the APK.
 # - Push a tag like v1.0.0, or publish a Release -> the APK is attached to the Release.
-# - Run manually            -> APK available as a workflow artifact.
+# - Run manually            -> APK available as a workflow artifact and in the apk-download branch.
 #
 # Optional signing key (keeps the same signature across versions, so updates
 # install over the previous one). Add these repository secrets:
@@ -78,6 +78,18 @@ jobs:
         with:
           name: ${{ env.APK_NAME }}
           path: ${{ env.APK_NAME }}
+
+      - name: Copy APK to the apk-download branch (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir /tmp/apk && cp "$APK_NAME" /tmp/apk/JogoDoDado.apk
+          cd /tmp/apk
+          git init -q -b apk-download
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add JogoDoDado.apk
+          git commit -qm "APK build ${{ github.sha }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" apk-download
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
