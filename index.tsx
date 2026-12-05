@@ -1,584 +1,257 @@
 import Phaser from 'phaser';
+import { SoundManager } from './src/sound';
+import { generateSprites, dieKey, DIE_SIZE } from './src/sprites';
+import {
+    Card, Relic, PhaseCondition, CARD_DEFINITIONS, RELIC_DEFINITIONS, STARTING_DECK_IDS, STARTING_ROLLS, FINAL_PHASE,
+    CURSE_CONDITIONS, CurseCondition, CONDITION_DESCRIPTIONS, getHighScore, setHighScore, getGoalForPhase,
+    getConditionForPhase, isBonus, isCurse,
+} from './src/data';
+import {
+    FONT, BODY_FONT, INK, INK_SOFT, RARITY, POSITIVE, NEGATIVE, NEUTRAL, txt, panel, button, roundButton, chip,
+    cardView, burst, coinBurst, confetti, ambient, floatText, banner, enterScene, goTo, backdrop, modal, fitImage, CARD_RATIO,
+} from './src/ui';
 
-// --- Sound Manager (uses Web Audio API, no assets needed) ---
-const SoundManager = {
-    context: new (window.AudioContext || (window as any).webkitAudioContext)(),
-    music: new Audio('assets/gamemusic.mp3'),
-    isMusicPlaying: false,
-    play: function (type: 'click' | 'roll' | 'buy' | 'win' | 'lose' | 'activate') {
-        try {
-            if (!this.context) return;
-            if (this.context.state === 'suspended') {
-                this.context.resume();
-            }
-            const oscillator = this.context.createOscillator();
-            const gainNode = this.context.createGain();
-            oscillator.connect(gainNode);
-            gainNode.connect(this.context.destination);
+// ============================================================ helpers
 
-            let freq = 440;
-            let duration = 0.1;
-            let waveType: OscillatorType = 'sine';
-            gainNode.gain.setValueAtTime(0.25, this.context.currentTime);
+/** Resets every value of a run (used by menu, game over and victory). */
+function resetRun(registry: Phaser.Data.DataManager) {
+    registry.set('totalScore', 0);
+    registry.set('currentPhase', 1);
+    registry.set('totalRollsLeft', STARTING_ROLLS);
+    registry.set('playerDeck', STARTING_DECK_IDS.map(id => CARD_DEFINITIONS[id]));
+    registry.set('playerRelics', []);
+    registry.set('sevenLivesUsed', false);
+}
 
-            switch (type) {
-                case 'click': freq = 800; duration = 0.05; waveType = 'triangle'; break;
-                case 'roll': freq = 200; duration = 0.3; waveType = 'sawtooth'; gainNode.gain.exponentialRampToValueAtTime(0.01, this.context.currentTime + duration); break;
-                case 'buy': freq = 1200; duration = 0.1; waveType = 'sine'; break;
-                case 'win': freq = 660; duration = 0.2; waveType = 'sine'; break;
-                case 'lose': freq = 164; duration = 0.3; waveType = 'square'; break;
-                case 'activate': freq = 1000; duration = 0.15; waveType = 'triangle'; break;
-            }
+const isMochi = (card: Card) => card.name.toLowerCase().includes('mochi');
 
-            oscillator.type = waveType;
-            oscillator.frequency.setValueAtTime(freq, this.context.currentTime);
-            if (type === 'roll') {
-                oscillator.frequency.exponentialRampToValueAtTime(800, this.context.currentTime + duration);
-            }
-
-            gainNode.gain.exponentialRampToValueAtTime(0.0001, this.context.currentTime + duration);
-            oscillator.start(this.context.currentTime);
-            oscillator.stop(this.context.currentTime + duration);
-        } catch (e) {
-            console.error("Could not play sound", e);
-        }
-    },
-    playMusic: function () {
-        if (!this.isMusicPlaying) {
-            this.music.loop = true;
-            this.music.volume = 0.3;
-            this.music.play().then(() => {
-                this.isMusicPlaying = true;
-            }).catch(e => console.error("Error playing music:", e));
-        }
-    },
-    pauseMusic: function () {
-        if (this.isMusicPlaying) {
-            this.music.pause();
-            this.isMusicPlaying = false;
-        }
-    },
-    toggleMusic: function () {
-        if (this.isMusicPlaying) {
-            this.pauseMusic();
-        } else {
-            this.playMusic();
-        }
-    }
-};
-
-// Resume audio context on first user interaction
-document.body.addEventListener('pointerdown', () => {
-    if (SoundManager.context && SoundManager.context.state === 'suspended') {
-        SoundManager.context.resume();
-    }
-    SoundManager.playMusic(); // Inicia a música aqui
-}, { once: true });
-
-
-const DICE_EMOJIS = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
-const HIGH_SCORE_KEY = 'diceGameHighScore';
-
-const COLORS = {
-    pastelPink: 0xFFD1DC,
-    pastelBlue: 0xAEC6CF,
-    pastelYellow: 0xFDFD96,
-    pastelCream: 0xFDF5E6,
-    deepBrown: 0x5D4037,
-    popBlue: 0x4FC3F7,
-    popPink: 0xF06292,
-    popGold: 0xFFD700,
-    popPurple: 0xAB47BC,
-    white: 0xFFFFFF,
-    black: 0x000000,
-    // Luck Cats Palette
-    creamBg: 0xFFFBE6,
-    headerPink: 0xFFC0CB,
-    statsBlue: 0xB2EBF2,
-    progressYellow: 0xFFE082,
-    btnGreen: 0xA5D6A7,
-    btnRed: 0xEF9A9A,
-    cardsPink: 0xFFCDD2,
-    textBrown: 0x5D4037,
-    // Phase 5 Palette
-    gameDot: 0xF0E6D2,
-    gameTitle: 0xFF9F7A,
-    gameBrown: 0x8B5A3C,
-    gameBrownDark: 0x5D3A24,
-    gameCardBg: 0xFDF5E6,
-    gameBorderBlue: 0xAED6F1,
-    gameTealStart: 0x7DD1B6,
-    gameTealEnd: 0x4FB89D,
-    gameTealShadow: 0x3B8C78
-};
-
-// --- Game Structure Constants ---
-const STARTING_ROLLS = 6;
-
-// --- Card Definitions ---
-type Card = {
-    id: string;
-    name: string;
-    emoji: string;
-    description: string;
-    rarity: 'Common' | 'Uncommon' | 'Rare' | 'Legendary';
-    cost: number;
-    image?: string;
-};
-
-// --- Relic Definitions ---
-type Relic = {
-    id: string;
-    name: string;
-    emoji: string;
-    description: string;
-    rarity: 'Common' | 'Uncommon' | 'Rare' | 'Legendary';
-    cost: number;
-};
-
-const RELIC_DEFINITIONS: Record<string, Relic> = {
-    'lucky_paw': { id: 'lucky_paw', name: 'Pata da Sorte', emoji: '🐾', description: 'Uma vez por turno, você pode rolar novamente os dois primeiros dados.', rarity: 'Common', cost: 150 },
-    'destiny_yarn': { id: 'destiny_yarn', name: 'Fio de Lã do Destino', emoji: '🧶', description: 'Se o 3º dado for 1, ele se transforma em 3.', rarity: 'Common', cost: 120 },
-    'comfy_box': { id: 'comfy_box', name: 'Caixa de Papelão', emoji: '📦', description: 'A primeira perda de pontos em cada fase é anulada.', rarity: 'Uncommon', cost: 220 },
-    'bargain_amulet': { id: 'bargain_amulet', name: 'Amuleto de Pechincha', emoji: '💰', description: 'Todas as cartas e relíquias na loja custam 15% menos.', rarity: 'Uncommon', cost: 200 },
-    'full_bowl': { id: 'full_bowl', name: 'Pote de Ração Cheio', emoji: '🥣', description: 'Você começa cada fase com 50 pontos de bônus.', rarity: 'Uncommon', cost: 180 },
-    'synergy_scratcher': { id: 'synergy_scratcher', name: 'Arranhador de Sinergia', emoji: '🌴', description: 'Após jogar 3 ou mais cartas em um turno, ganhe 50 pontos.', rarity: 'Rare', cost: 300 },
-    'infinite_mochi_bowl': { id: 'infinite_mochi_bowl', name: 'Tigela de Mochi Infinita', emoji: '🍙', description: 'A primeira carta "Mochi" jogada a cada turno não é consumida.', rarity: 'Rare', cost: 350 },
-    'extra_hand': { id: 'extra_hand', name: 'Mãozinha Extra', emoji: '✋', description: 'Sua mão inicial a cada turno contém 6 cartas em vez de 5.', rarity: 'Rare', cost: 400 },
-    'cosmic_whisker': { id: 'cosmic_whisker', name: 'Bigode Cósmico', emoji: '✨', description: 'No início de cada turno, um dos seus dois primeiros dados sempre será ⚅.', rarity: 'Legendary', cost: 600 },
-    'seven_lives_collar': { id: 'seven_lives_collar', name: 'Coleira de Sete Vidas', emoji: '❤️', description: 'Se falhar em uma fase, você revive uma vez por jogo com metade dos pontos.', rarity: 'Legendary', cost: 500 },
-};
-
-const CARD_DEFINITIONS: Record<string, Card> = {
-    // Starter Deck & Common Cards
-    'kiko': { id: 'kiko', name: 'Jubileu, o Ágil', emoji: '👟', description: 'Ativa com: Soma 6 ou 12\nEfeito: Ganhos x2', rarity: 'Common', cost: 20, image: 'Kiko o Agil.png' },
-    'jujuba': { id: 'jujuba', name: 'Jujuba, o Sortudo', emoji: '😼', description: 'Efeito: Inverte o 3º dado\n(1↔6, 2↔5, ...)', rarity: 'Common', cost: 25, image: 'Jujuba o Sortudo.png' },
-    'shin': { id: 'shin', name: 'Shin, o Silencioso', emoji: '🤫', description: 'Ativa com: Soma inicial 7\nEfeito: Anula o 3º dado', rarity: 'Uncommon', cost: 30, image: 'Shin o Silencioso.png' },
-    'gatinho_mais_1': { id: 'gatinho_mais_1', name: 'Gatinho +1', emoji: '➕', description: 'Efeito: Soma final +1', rarity: 'Common', cost: 13, image: 'Gatinho +1.png' },
-    'gatinho_escudo': { id: 'gatinho_escudo', name: 'Gatinho Escudo', emoji: '🛡️', description: 'Efeito: Anula qualquer\nperda de pontos e\n+1 Lançamento', rarity: 'Common', cost: 38, image: 'Gatinho Escudo.png' },
-
-    // Deck fillers
-    'sakura': { id: 'sakura', name: 'Sakura, a Charmosa', emoji: '🌸', description: 'Efeito: +10% na sua\npontuação total', rarity: 'Uncommon', cost: 38, image: 'Sakura a Charmosa.png' },
-    'shakira': { id: 'shakira', name: 'Shakira, a Pequena', emoji: '🍂', description: 'Ativa com: Soma final 9\nEfeito: +120 pontos', rarity: 'Uncommon', cost: 28, image: 'Shakira a Pequena.png' },
-    'zuko': { id: 'zuko', name: 'Zuko, o Explosivo', emoji: '🔥', description: 'Ativa com: Soma final 6 ou 12\nEfeito: +1 Lançamento', rarity: 'Rare', cost: 50, image: 'Zuko o Explosivo.png' },
-    'mochi': { id: 'mochi', name: 'Mochi, o Fofinho', emoji: '🍡', description: 'Efeito: +20 pontos fixos', rarity: 'Common', cost: 10, image: 'Mochi o fofinho.png' },
-    'mochi2': { id: 'mochi2', name: 'Mochi-2, o Irmão', emoji: '🍡', description: 'Ativa com: Soma final 9\nEfeito: +40 pontos', rarity: 'Common', cost: 15, image: 'Mochi-2 o irmão.png' },
-    'akira': { id: 'akira', name: 'Akira, o Aventureiro', emoji: '🧭', description: 'Efeito: Anula Maldições\nnesta rodada', rarity: 'Rare', cost: 45, image: 'Akira o Aventureiro.png' },
-    'gatinho_bonus': { id: 'gatinho_bonus', name: 'Gatinho Bônus', emoji: '🎁', description: 'Efeito: +80 pontos extras', rarity: 'Common', cost: 25, image: 'Gatinho Bonus.png' },
-    'gatinho_contador': { id: 'gatinho_contador', name: 'Gatinho Contador', emoji: '🔢', description: 'Efeito: Pontos = (3º dado) x 30', rarity: 'Uncommon', cost: 33, image: 'Gatinho Contador.png' },
-    'gatinho_espelhado': { id: 'gatinho_espelhado', name: 'Gatinho Espelhado', emoji: '🪞', description: 'Efeito: Copia os pontos\nganhos nesta jogada', rarity: 'Rare', cost: 55, image: 'Gatinho Espelhado.png' },
-    'gatinho_menos_1': { id: 'gatinho_menos_1', name: 'Gatinho -1', emoji: '➖', description: 'Efeito: Soma final -1', rarity: 'Common', cost: 13, image: 'Gatinho -1.png' },
-    'gatinho_ajustador': { id: 'gatinho_ajustador', name: 'Gatinho Ajustador', emoji: '⚖️', description: 'Se resultado inválido (<6, >12)\nEfeito: Soma final vira 9', rarity: 'Uncommon', cost: 35, image: 'Gatinho Ajustador.png' },
-    'gatinho_amortecedor': { id: 'gatinho_amortecedor', name: 'Gatinho Amortecedor', emoji: '🧸', description: 'Se for perder pontos\nEfeito: Perde só metade', rarity: 'Common', cost: 18, image: 'Gatinho Amortecedor.png' },
-    'gatinho_barreira': { id: 'gatinho_barreira', name: 'Gatinho Barreira', emoji: '🚧', description: 'Se resultado > 12\nEfeito: Soma final vira 12', rarity: 'Common', cost: 15, image: 'Gatinho Barreira.png' },
-    'gatinho_piso': { id: 'gatinho_piso', name: 'Gatinho Piso', emoji: '🪨', description: 'Se resultado < 6\nEfeito: Soma final vira 6', rarity: 'Common', cost: 15, image: 'Gatinho Piso.png' },
-    'gatinho_conversor': { id: 'gatinho_conversor', name: 'Gatinho Conversor', emoji: '🔮', description: 'Se resultado for positivo\nEfeito: Vira 120 pontos', rarity: 'Rare', cost: 63 },
-    'gatinho_trapaceiro': { id: 'gatinho_trapaceiro', name: 'Gatinho Trapaceiro', emoji: '😼', description: 'Efeito: Ignora o 3º dado', rarity: 'Uncommon', cost: 40, image: 'Gatinho Trapaceiro.png' },
-    'gatinho_eletrizante': { id: 'gatinho_eletrizante', name: 'Gatinho Eletrizante', emoji: '⚡', description: 'Ativa com: Soma 8 ou 10\nEfeito: Ganhos +50%', rarity: 'Uncommon', cost: 35, image: 'Gatinho Eletrizante.png' },
-    'gatinho_protetor': { id: 'gatinho_protetor', name: 'Gatinho Protetor', emoji: '🐾', description: 'Se a pontuação for negativa\nEfeito: Vira +20 pontos', rarity: 'Uncommon', cost: 38, image: 'Gatinho Protetor.png' },
-    'gatinho_sortudo': { id: 'gatinho_sortudo', name: 'Gatinho Sortudo', emoji: '🍀', description: 'Ativa com: Soma inicial 7\nEfeito: 3º dado vira 6', rarity: 'Rare', cost: 48, image: 'Gatinho Sortudo.png' },
-
-    // --- NEW SYNERGY CARDS ---
-
-    // Mochi Family
-    'mestre_mochi': { id: 'mestre_mochi', name: 'Mestre Mochi', emoji: '🥋', description: 'Efeito: Dobra os pontos de\noutras cartas "Mochi" nesta rodada.', rarity: 'Rare', cost: 60, image: 'Mestre Mochi.png' },
-    'mochi_gigante': { id: 'mochi_gigante', name: 'Mochi Gigante', emoji: '🍙', description: 'Efeito: +15 pontos para cada\ncarta "Mochi" nesta rodada.', rarity: 'Uncommon', cost: 35, image: 'Mochi Gigante.png' },
-    'mochi_bebe': { id: 'mochi_bebe', name: 'Mochi Bebê', emoji: '🙏', description: 'Efeito: +5 pontos por cada\n"Mochi" no seu baralho.', rarity: 'Common', cost: 15, image: 'Mochi Bebe.png' },
-
-    // Seven Strategy
-    'gatinho_equilibrio': { id: 'gatinho_equilibrio', name: 'Gatinho do Equilíbrio', emoji: '☯️', description: 'Ativa com: Soma inicial 7\nEfeito: Pontos não podem ser negativos.', rarity: 'Uncommon', cost: 40, image: 'Gatinho do Equilíbrio.png' },
-    'gatinho_apostador': { id: 'gatinho_apostador', name: 'Gatinho Apostador', emoji: '🎰', description: 'Ativa com: Soma inicial 7\n50% x3 ganhos, 50% zera.', rarity: 'Rare', cost: 45, image: 'Gatinho Apostador.png' },
-
-    // Elemental Chain
-    'gatinho_foguinho': { id: 'gatinho_foguinho', name: 'Gatinho Foguinho', emoji: '🔥', description: 'Ativa com: Soma 6 ou 12\n+40 pts por cada dado ⚅.', rarity: 'Uncommon', cost: 38, image: 'Gatinho Foguinho.png' },
-
-    // Toolbox
-    'gatinho_professor': { id: 'gatinho_professor', name: 'Gatinho Professor', emoji: '🧑‍🏫', description: 'Efeito: Dobra o efeito da\npróxima carta Comum.', rarity: 'Uncommon', cost: 30, image: 'Gatinho Professor.png' },
-
-    // Rares
-    'jubileu': { id: 'jubileu', name: 'Kiko, o Sábio', emoji: '👑', description: 'Efeito: Rola o 3º dado\nnovamente', rarity: 'Rare', cost: 45, image: 'Jubileu o Sabio.png' },
-    'gatinho_explosivo': { id: 'gatinho_explosivo', name: 'Gatinho Explosivo', emoji: '💥', description: 'Ativa com: Soma 7 ou 11\nEfeito: +250 pontos', rarity: 'Rare', cost: 55, image: 'Gatinho Explosivo.png' },
-    'gatinho_milagroso': { id: 'gatinho_milagroso', name: 'Gatinho Milagroso', emoji: '🕊️', description: 'Se resultado inválido (<6, >12)\nEfeito: +100 pontos', rarity: 'Rare', cost: 50, image: 'Gatinho Milagroso.png' },
-
-    // Legendaries
-    'gatinho_supremo': { id: 'gatinho_supremo', name: 'Gatinho Supremo', emoji: '🌌', description: 'Efeito: Dobra sua\npontuação total', rarity: 'Legendary', cost: 125, image: 'Gatinho Supremo.png' },
-    'rei_gatinho': { id: 'rei_gatinho', name: 'Rei Gatinho dos Dados', emoji: '👑🎲', description: 'Efeito: Vitória instantânea\nda fase', rarity: 'Legendary', cost: 200, image: 'Rei Gatinho dos Dados.png' },
-};
-
-const STARTING_DECK_IDS = ['kiko', 'jujuba', 'shin', 'gatinho_mais_1', 'gatinho_escudo'];
-
-
-// --- Types and Constants for Phase Conditions ---
-type BonusCondition = 'DOUBLE_POINTS' | 'SAFE_ROLL' | 'LUCKY_SEVEN';
-type CurseCondition = 'HALF_POINTS' | 'DOUBLE_PENALTY' | 'PRECISE_OR_NOTHING';
-type PhaseCondition = BonusCondition | CurseCondition | 'NONE';
-
-const BONUS_CONDITIONS: BonusCondition[] = ['DOUBLE_POINTS', 'SAFE_ROLL', 'LUCKY_SEVEN'];
-const CURSE_CONDITIONS: CurseCondition[] = ['HALF_POINTS', 'DOUBLE_PENALTY', 'PRECISE_OR_NOTHING'];
-
-const CONDITION_DESCRIPTIONS: Record<PhaseCondition, string> = {
-    // Bonus
-    'DOUBLE_POINTS': 'Bônus: Pontos em dobro nesta fase!',
-    'SAFE_ROLL': 'Bônus: Sem penalidade por erro nesta fase.',
-    'LUCKY_SEVEN': 'Bônus: Se a soma for 7, ganha 200 pontos!',
-    // Curse
-    'HALF_POINTS': 'Maldição: Ganhos de pontos valem a metade.',
-    'DOUBLE_PENALTY': 'Maldição: Penalidade por erro é dobrada.',
-    'PRECISE_OR_NOTHING': 'Maldição: Só ganha pontos se a soma for 6 ou 12.',
-    // Neutral
-    'NONE': '',
-};
-
-// --- Utility Functions ---
-const getHighScore = (): number => {
-    const score = localStorage.getItem(HIGH_SCORE_KEY);
-    return score ? parseInt(score, 10) : 0;
-};
-
-const setHighScore = (score: number) => {
-    localStorage.setItem(HIGH_SCORE_KEY, score.toString());
-};
-
-const getGoalForPhase = (phase: number): number => {
-    if (phase === 35) return 10000;
-    if (phase <= 0) return 0;
-
-    let goal = 0;
-    for (let p = 1; p <= phase; p++) {
-        if (p === 1) {
-            goal = 100;
-            continue;
-        }
-
-        // Increment increases by 50 every 4 phases
-        const cycle = Math.floor((p - 1) / 4); // 0 for phases 1-4, 1 for 5-8, etc.
-        const increment = 100 + cycle * 50;
-        goal += increment;
-    }
-    return goal;
-};
-
-// --- Scene Classes ---
+// ============================================================ Preload
 
 class PreloadScene extends Phaser.Scene {
-    // FIX: Declare Phaser properties to resolve TypeScript errors.
-    add!: Phaser.GameObjects.GameObjectFactory;
-    cameras!: Phaser.Cameras.Scene2D.CameraManager;
-    load!: Phaser.Loader.LoaderPlugin;
-    registry!: Phaser.Data.DataManager;
-    scene!: Phaser.Scenes.ScenePlugin;
-
     constructor() { super('PreloadScene'); }
+
     preload() {
-        this.add.text(this.cameras.main.width / 2, this.cameras.main.height / 2, 'Carregando...', { fontSize: '32px', color: '#ffffff' }).setOrigin(0.5);
-        this.load.image('jubijujuba', 'assets/jubijujuba.jpg');
+        generateSprites(this);
+        const { width, height } = this.cameras.main;
+        this.cameras.main.setBackgroundColor('#FFE9EF');
+        this.add.tileSprite(0, 0, width, height, 'bg_dots').setOrigin(0);
+        ambient(this, 'fx_paw', [0xF8BBD0], 0.9);
+
+        // Bouncing dice while loading
+        const dice = [1, 3, 6].map((v, i) => {
+            const d = this.add.image(width / 2 - 60 + i * 60, height / 2 - 40, dieKey(i === 1 ? 'pink' : 'white', v)).setScale(0.38);
+            this.tweens.add({ targets: d, y: d.y - 22, angle: { from: -8, to: 8 }, duration: 420, yoyo: true, repeat: -1, delay: i * 140, ease: 'Sine.easeInOut' });
+            return d;
+        });
+        void dice;
+
+        const barW = 260;
+        panel(this, width / 2, height / 2 + 40, barW + 12, 30, { radius: 15, fill: '#FFFFFF', stroke: '#F8BBD0', strokeWidth: 3, shadow: true });
+        const fill = this.add.graphics();
+        const label = this.add.text(width / 2, height / 2 + 82, 'Carregando gatinhos... 0%', {
+            fontFamily: 'sans-serif', fontSize: '16px', color: INK,
+        }).setOrigin(0.5);
+
+        this.load.on('progress', (p: number) => {
+            fill.clear();
+            fill.fillStyle(0xF48FB1, 1);
+            fill.fillRoundedRect(width / 2 - barW / 2, height / 2 + 31, Math.max(18, barW * p), 18, 9);
+            fill.fillStyle(0xFFFFFF, 0.45);
+            fill.fillRoundedRect(width / 2 - barW / 2 + 4, height / 2 + 33, Math.max(10, barW * p - 8), 6, 3);
+            label.setText(`Carregando gatinhos... ${Math.round(p * 100)}%`);
+        });
+
         this.load.image('fundo', 'assets/fundo.jpg');
         this.load.image('fundo_fase', 'tela/fase/background.png');
         this.load.image('fundo_loja', 'tela/shop/background.png');
         this.load.image('btn_proxima', 'tela/shop/proxima.png');
         this.load.image('menu_full', 'assets/menu_full.png');
-        this.load.image('gato_meta', 'tela/meta/gatinho.png');
+        this.load.image('gato_meta', 'assets/sprites/gato_meta.png');
         this.load.image('patinha_meta', 'tela/meta/patinha.png');
         this.load.image('btn_baralho', 'tela/fase/baralho.png');
-        this.load.audio('gamemusic', 'assets/gamemusic.mp3');
 
-        // Load card images
+        // Optimized card sprites (generated from the original artwork)
         for (const card of Object.values(CARD_DEFINITIONS)) {
-            if (card.image) {
-                this.load.image(card.id, `assets/${card.image}`);
-            }
+            if (card.image) this.load.image(`card_${card.id}`, `assets/cards/${card.id}.webp`);
         }
     }
+
     create() {
         this.registry.set('highScore', getHighScore());
-        this.scene.start('MainMenuScene');
+        // Wait for the web fonts so Phaser texts don't render with a fallback font.
+        const fonts = Promise.all([
+            document.fonts.load('32px "Fredoka One"'),
+            document.fonts.load('800 16px "Nunito"'),
+        ]).catch(() => undefined);
+        const timeout = new Promise(resolve => setTimeout(resolve, 2500));
+        Promise.race([fonts, timeout]).then(() => goTo(this, 'MainMenuScene'));
     }
 }
 
+// ============================================================ Main menu
+
 class MainMenuScene extends Phaser.Scene {
-    // FIX: Declare Phaser properties to resolve TypeScript errors.
-    add!: Phaser.GameObjects.GameObjectFactory;
-    registry!: Phaser.Data.DataManager;
-    scene!: Phaser.Scenes.ScenePlugin;
-    tweens!: Phaser.Tweens.TweenManager;
-    cameras!: Phaser.Cameras.Scene2D.CameraManager;
-
     constructor() { super('MainMenuScene'); }
+
     create() {
+        enterScene(this);
         const { width, height } = this.cameras.main;
-        const centerX = width / 2;
+        const cx = width / 2;
+        const menu = this.add.image(cx, height / 2, 'menu_full').setDisplaySize(width, height);
+        const sx = menu.width / width;
+        const sy = menu.height / height;
 
-        // Background (The full design image)
-        this.add.image(centerX, height / 2, 'menu_full').setDisplaySize(width, height);
+        ambient(this, 'fx_star', [0xFFF59D, 0xFFFFFF, 0xF8BBD0], 0.9, 2);
 
-        // --- Interactive Play Button ---
-        // Coordinates estimated from the provided image (pill shape)
-        const playBtnArea = this.add.rectangle(centerX, 475, 300, 85, 0xffffff, 0);
-        playBtnArea.setInteractive({ useHandCursor: true });
+        // The play button is part of the illustration: cut it out as its own sprite so it can animate.
+        const tex = this.textures.get('menu_full');
+        if (!tex.has('playBtn')) tex.add('playBtn', 0, Math.round(44 * sx), Math.round(424 * sy), Math.round(312 * sx), Math.round(96 * sy));
+        const glow = this.add.image(cx, 473, 'fx_glow').setTint(0xF8BBD0).setDisplaySize(380, 150).setAlpha(0.6).setDepth(3);
+        this.tweens.add({ targets: glow, alpha: 0.2, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        const playBtn = this.add.image(cx, 472, 'menu_full', 'playBtn').setDisplaySize(312, 96).setDepth(4);
+        const baseScale = playBtn.scaleX;
+        const breathe = this.tweens.add({ targets: playBtn, scale: baseScale * 1.04, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
-        playBtnArea.on('pointerdown', () => {
+        // Shine sweeping across the button
+        const shine = this.add.image(40, 472, 'fx_glow').setDisplaySize(50, 110).setAlpha(0.7).setBlendMode(Phaser.BlendModes.ADD).setDepth(5);
+        const maskShape = this.make.graphics({}, false).fillRoundedRect(cx - 150, 430, 300, 82, 41);
+        shine.setMask(maskShape.createGeometryMask());
+        this.tweens.add({ targets: shine, x: 360, duration: 900, repeat: -1, repeatDelay: 1800, ease: 'Sine.easeInOut' });
+
+        playBtn.setInteractive({ useHandCursor: true });
+        playBtn.on('pointerover', () => { breathe.pause(); this.tweens.add({ targets: playBtn, scale: baseScale * 1.08, duration: 150, ease: 'Back.easeOut' }); });
+        playBtn.on('pointerout', () => { this.tweens.add({ targets: playBtn, scale: baseScale, duration: 150, onComplete: () => breathe.resume() }); });
+        playBtn.on('pointerdown', () => {
             SoundManager.play('click');
-            this.registry.set('totalScore', 0);
-            this.registry.set('currentPhase', 1);
-            this.registry.set('totalRollsLeft', STARTING_ROLLS);
-            const startingDeck = STARTING_DECK_IDS.map(id => CARD_DEFINITIONS[id]);
-            this.registry.set('playerDeck', startingDeck);
-            this.registry.set('playerRelics', []);
-            this.registry.set('sevenLivesUsed', false);
-            this.scene.start('PhaseIntroScene');
-        });
-
-        // Effect on hover
-        playBtnArea.on('pointerover', () => {
-            this.tweens.add({ targets: playBtnArea, scale: 1.05, duration: 100 });
-        });
-        playBtnArea.on('pointerout', () => {
-            this.tweens.add({ targets: playBtnArea, scale: 1, duration: 100 });
-        });
-
-        // --- Music Toggle Section ---
-        const musicY = 550;
-        const musicToggleArea = this.add.rectangle(centerX, musicY, 230, 50, 0xffffff, 0);
-        musicToggleArea.setInteractive({ useHandCursor: true });
-
-        // Visual indicator for ON/OFF
-        const toggleIndicator = this.add.circle(SoundManager.isMusicPlaying ? centerX + -40 : centerX - -40, musicY, 15, 0xffffff);
-        toggleIndicator.setStrokeStyle(2, 0x5D4037, 0.5);
-
-        musicToggleArea.on('pointerdown', () => {
-            SoundManager.toggleMusic();
-            SoundManager.play('click');
-
-            // Animate toggle
+            burst(this, cx, 472, { count: 24, tint: [0xF8BBD0, 0xFFFFFF, 0xCE93D8] });
             this.tweens.add({
-                targets: toggleIndicator,
-                x: SoundManager.isMusicPlaying ? centerX + 35 : centerX - 35,
-                duration: 200,
-                ease: 'Back.easeOut'
+                targets: playBtn, scale: baseScale * 0.94, duration: 80, yoyo: true,
+                onComplete: () => { resetRun(this.registry); goTo(this, 'PhaseIntroScene'); },
             });
         });
 
-        // --- Record Banner Section ---
-        const recordY = 640; // Adjusted to fit the blank banner area
-        const highScore = this.registry.get('highScore');
+        // Goal hint
+        const goal = txt(this, cx, 410, 'Chegue a 10.000 pontos para vencer!', 15, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 5 }).setDepth(6);
+        this.tweens.add({ targets: goal, alpha: 0.35, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
-        // Always show the record area with the actual player score
-        const recordText = this.add.text(centerX + 15, recordY, ` Recorde: ${highScore} Pontos`, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '18px',
-            color: '#8B4513'
-        }).setOrigin(0.5);
-
-        // Add a small pulsing effect to the record icon part
-        const crownIcon = this.add.text(centerX - 120, recordY, '', { fontSize: '24px' }).setOrigin(0.5);
-        this.tweens.add({
-            targets: crownIcon,
-            scale: 1.1,
-            duration: 800,
-            yoyo: true,
-            repeat: -1
+        // Music toggle (redrawn as a real switch)
+        const musicY = 557;
+        panel(this, cx, musicY, 226, 44, { radius: 22, fill: ['#FFFBF5', '#FCEFE2'], stroke: '#E9C9AE', strokeWidth: 3 }).setDepth(6);
+        const musicLabel = txt(this, cx - 30, musicY, '🔊 Música', 18, INK).setDepth(7);
+        const track = this.add.graphics().setDepth(7);
+        const trackX = cx + 52, trackW = 56, trackH = 28;
+        const knob = this.add.circle(0, musicY, 11, 0xffffff).setStrokeStyle(2, 0xD7C0AE).setDepth(8);
+        const drawSwitch = (on: boolean, animate: boolean) => {
+            track.clear();
+            track.fillStyle(on ? 0x7DD1B6 : 0xE0D3C8, 1);
+            track.fillRoundedRect(trackX - trackW / 2 + 12, musicY - trackH / 2, trackW, trackH, trackH / 2);
+            const x = on ? trackX + trackW / 2 : trackX + 26;
+            musicLabel.setText(on ? '🔊 Música' : '🔇 Música');
+            if (animate) this.tweens.add({ targets: knob, x, duration: 180, ease: 'Back.easeOut' }); else knob.x = x;
+        };
+        drawSwitch(SoundManager.musicEnabled, false);
+        const hit = this.add.zone(cx, musicY, 226, 44).setInteractive({ useHandCursor: true }).setDepth(9);
+        hit.on('pointerdown', () => {
+            const on = SoundManager.toggleMusic();
+            SoundManager.play('click');
+            drawSwitch(on, true);
         });
 
-        // --- Goal Message Section (Blinking) ---
-        const goalMessage = this.add.text(centerX, 480, 'Chegue a 10.000 pontos para vencer!', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '14px',
-            color: '#8B4513'
-        }).setOrigin(0.5);
-
-        this.tweens.add({
-            targets: goalMessage,
-            alpha: 0,
-            duration: 800,
-            yoyo: true,
-            repeat: -1,
-            ease: 'Cubic.easeInOut'
-        });
+        // Record
+        const highScore = this.registry.get('highScore') ?? 0;
+        txt(this, cx + 18, 646, `Recorde: ${highScore.toLocaleString('pt-BR')} pontos`, 18, '#8B4513').setDepth(6);
     }
 }
 
-class PhaseIntroScene extends Phaser.Scene {
-    // FIX: Declare Phaser properties to resolve TypeScript errors.
-    add!: Phaser.GameObjects.GameObjectFactory;
-    cameras!: Phaser.Cameras.Scene2D.CameraManager;
-    registry!: Phaser.Data.DataManager;
-    scene!: Phaser.Scenes.ScenePlugin;
+// ============================================================ Phase intro
 
+class PhaseIntroScene extends Phaser.Scene {
     constructor() { super('PhaseIntroScene'); }
 
     create() {
+        enterScene(this);
         const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-        const centerY = height / 2;
+        const cx = width / 2;
 
-        // --- Background Section ---
-        // Base background image loaded previously
-        this.add.image(centerX, height / 2, 'fundo').setDisplaySize(width, height);
+        const bg = this.add.image(cx, height / 2, 'fundo');
+        bg.setScale(Math.max(width / bg.width, height / bg.height));
+        this.add.rectangle(cx, height / 2, width, height, 0xFFE4EC, 0.84);
+        this.add.tileSprite(0, 0, width, height, 'bg_dots').setOrigin(0);
+        this.add.image(0, 0, 'bg_vignette').setOrigin(0).setDisplaySize(width, height);
+        ambient(this, 'fx_paw', [0xF48FB1]);
 
-        // Polka dot pattern overlay
-        const dots = this.add.graphics();
-        dots.fillStyle(COLORS.gameDot || 0xF0E6D2, 0.4);
-        for (let x = 0; x < width; x += 40) {
-            for (let y = 0; y < height; y += 40) {
-                dots.fillCircle(x, y, 2);
-                dots.fillCircle(x + 20, y + 20, 2);
-            }
-        }
-
-        const phase = this.registry.get('currentPhase');
+        const phase: number = this.registry.get('currentPhase');
         const goal = getGoalForPhase(phase);
         const previousGoal = getGoalForPhase(phase - 1);
-
+        const condition = getConditionForPhase(phase);
         this.registry.set('stageGoal', goal);
         this.registry.set('previousGoal', previousGoal);
         this.registry.set('cartonBoxUsedThisPhase', false);
-
-        let condition: PhaseCondition = 'NONE';
-        if ([5, 17, 29].includes(phase)) condition = 'SAFE_ROLL';
-        if ([9, 21, 33].includes(phase)) condition = 'LUCKY_SEVEN';
-        if ([13, 25].includes(phase)) condition = 'DOUBLE_POINTS';
-        if ([4, 16, 28].includes(phase)) condition = 'HALF_POINTS';
-        if ([8, 20, 32].includes(phase)) condition = 'DOUBLE_PENALTY';
-        if ([12, 24, 35].includes(phase)) condition = 'PRECISE_OR_NOTHING';
-
         this.registry.set('currentCondition', condition);
 
-        // --- Title Section ---
-        const titleText = phase === 35 ? 'Fase Final' : `Fase ${phase}`;
-        const titleShadow = this.add.text(centerX, 126, titleText, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '64px',
-            color: '#F0D0B6'
-        }).setOrigin(0.5);
+        // Title
+        const titleText = phase === FINAL_PHASE ? 'Fase Final' : `Fase ${phase}`;
+        const title = txt(this, cx, 96, titleText, 66, '#FF9F7A', { stroke: '#FFFFFF', strokeThickness: 14 });
+        title.setShadow(0, 6, 'rgba(139,90,60,0.35)', 0, true, false);
+        title.setScale(0);
+        this.tweens.add({ targets: title, scale: 1, duration: 500, ease: 'Back.easeOut' });
+        this.tweens.add({ targets: title, y: 90, duration: 1600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: 500 });
 
-        const titleMain = this.add.text(centerX, 120, titleText, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '64px',
-            color: '#FF9F7A',
-            stroke: '#ffffff',
-            strokeThickness: 12
-        }).setOrigin(0.5);
+        // Run progress
+        const trackW = 260;
+        panel(this, cx, 152, trackW + 10, 16, { radius: 8, fill: 'rgba(255,255,255,0.8)', stroke: '#FFFFFF', strokeWidth: 2 });
+        const runFill = this.add.graphics();
+        runFill.fillStyle(0xFF9F7A, 1).fillRoundedRect(cx - trackW / 2, 147, Math.max(10, trackW * phase / FINAL_PHASE), 10, 5);
+        txt(this, cx, 174, `${phase} de ${FINAL_PHASE} fases`, 13, INK_SOFT);
 
-        // --- Main Game Card ---
-        const cardWidth = 320;
-        const cardHeight = 360;
-        const cardY = 380;
+        // Main card
+        const cardY = 390;
+        const card = this.add.container(cx, cardY);
+        const isB = isBonus(condition), isC = isCurse(condition);
+        const accent = isC ? '#B07CC6' : isB ? '#F7B733' : '#7DD1B6';
+        card.add(panel(this, 0, 0, 320, 330, { radius: 30, fill: ['#FFFFFF', '#FFF7EC'], stroke: accent, strokeWidth: 5, shadow: true }));
+        card.add(panel(this, 0, -120, 290, 70, { radius: 22, fill: ['#FFF8EE', '#FDEBD6'], stroke: '#F1D9C2', strokeWidth: 2 }));
+        card.add(this.add.image(-105, -120, 'gato_meta').setDisplaySize(58, 54));
+        card.add(txt(this, 30, -135, 'META DA FASE', 13, INK_SOFT));
+        const goalText = txt(this, 30, -110, `${goal.toLocaleString('pt-BR')} pts`, 28, INK);
+        card.add(goalText);
 
-        // Card Border/Shadow
-        const cardBg = this.add.graphics();
-        cardBg.fillStyle(0x000000, 0.1);
-        cardBg.fillRoundedRect(centerX - cardWidth / 2 + 5, cardY - cardHeight / 2 + 5, cardWidth, cardHeight, 25);
-
-        cardBg.lineStyle(4, COLORS.textBrown || 0x8B5A3C, 1);
-        cardBg.fillStyle(0xffffff, 1);
-        cardBg.fillRoundedRect(centerX - cardWidth / 2, cardY - cardHeight / 2, cardWidth, cardHeight, 25);
-        cardBg.strokeRoundedRect(centerX - cardWidth / 2, cardY - cardHeight / 2, cardWidth, cardHeight, 25);
-
-        // Card Header (Stats/Goal)
-        const headerHeight = 70;
-        const cardHeader = this.add.graphics();
-        cardHeader.fillStyle(COLORS.pastelCream || 0xFDF5E6, 1);
-        cardHeader.fillRoundedRect(centerX - cardWidth / 2, cardY - cardHeight / 2, cardWidth, headerHeight, { tl: 25, tr: 25, bl: 0, br: 0 });
-        cardHeader.lineStyle(2, 0xAED6F1, 1);
-        cardHeader.moveTo(centerX - cardWidth / 2, cardY - cardHeight / 2 + headerHeight);
-        cardHeader.lineTo(centerX + cardWidth / 2, cardY - cardHeight / 2 + headerHeight);
-        cardHeader.strokePath();
-
-        // Cat Avatar placeholder
-        this.add.image(centerX - cardWidth / 2 + 40, cardY - cardHeight / 2 + headerHeight / 2, 'gato_meta').setDisplaySize(60, 60);
-
-        this.add.text(centerX + 60, cardY - cardHeight / 2 + 25, 'META DA FASE', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '12px',
-            color: '#8B5A3C'
-        }).setOrigin(0.5);
-
-        this.add.text(centerX + 60, cardY - cardHeight / 2 + 48, `${goal} Pontos`, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '22px',
-            color: '#5D3A24'
-        }).setOrigin(0.5);
-
-        // Card Body: Bonus Info
-        const glow = this.add.graphics();
-        glow.fillGradientStyle(0xFFDF00, 0xFFDF00, 0xFFDF00, 0xFFDF00, 0.3, 0.3, 0, 0);
-        glow.fillCircle(centerX, cardY + 20, 80);
-        glow.setAlpha(0.4);
-
-        if (condition === 'NONE') {
-            this.add.image(centerX, cardY + 10, 'patinha_meta').setDisplaySize(120, 120);
+        const rays = this.add.image(0, 10, 'fx_rays').setScale(0.9).setAlpha(0.5)
+            .setTint(isC ? 0xB07CC6 : isB ? 0xFFD54F : 0xFFE082);
+        this.tweens.add({ targets: rays, angle: 360, duration: 14000, repeat: -1 });
+        card.add(rays);
+        let icon: Phaser.GameObjects.GameObject & { setScale: (s: number) => any };
+        if (condition === 'NONE' || isB) {
+            icon = fitImage(this.add.image(0, 10, 'patinha_meta'), 120, 120);
         } else {
-            this.add.text(centerX, cardY + 10,
-                BONUS_CONDITIONS.includes(condition as any) ? '🌟' : '💀', {
-                fontSize: '100px'
-            }).setOrigin(0.5);
+            icon = this.add.text(0, 10, '💀', { fontSize: '86px' }).setOrigin(0.5);
         }
+        card.add(icon as any);
+        this.tweens.add({ targets: icon, y: 0, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
-        const conditionName = condition === 'NONE' ? 'Fase Neutra' : 'Bônus';
-        this.add.text(centerX, cardY + 90, conditionName, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '24px',
-            color: '#8B5A3C'
-        }).setOrigin(0.5);
+        const condName = condition === 'NONE' ? 'Fase Neutra' : isB ? '✨ Bônus! ✨' : '☠ Maldição! ☠';
+        card.add(txt(this, 0, 92, condName, 24, isC ? '#8E44AD' : isB ? '#E08A00' : INK_SOFT));
+        const desc = condition === 'NONE'
+            ? 'Nenhuma condição especial.'
+            : CONDITION_DESCRIPTIONS[condition].replace(/^(Bônus|Maldição): /, '');
+        card.add(txt(this, 0, 128, desc, 15, INK, { fontFamily: BODY_FONT, fontStyle: '800', wordWrap: { width: 270 } }));
 
-        const conditionDesc = condition === 'NONE' ? 'Nenhuma condição especial.' : CONDITION_DESCRIPTIONS[condition];
-        this.add.text(centerX, cardY + 120, conditionDesc, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '14px',
-            color: '#5D3A24',
-            align: 'center',
-            wordWrap: { width: 260 }
-        }).setOrigin(0.5);
+        card.setScale(0.6).setAlpha(0);
+        this.tweens.add({ targets: card, scale: 1, alpha: 1, duration: 450, delay: 150, ease: 'Back.easeOut' });
 
-        // --- Action Area ---
-        const btnY = height - 100;
-        const btnWidth = 240;
-        const btnHeight = 60;
+        // Rolls left
+        const rolls = this.registry.get('totalRollsLeft');
+        chip(this, cx, 580, 190, '🎲', `${rolls} lançamentos`);
 
-        const btnContainer = this.add.container(centerX, btnY);
+        const btn = button(this, cx, height - 62, 'Começar Fase', () => goTo(this, 'MainGameScene'), { w: 250, h: 62, style: 'green', fontSize: 26 });
+        btn.setAlpha(0);
+        this.tweens.add({ targets: btn, alpha: 1, y: { from: height, to: height - 62 }, duration: 450, delay: 350, ease: 'Back.easeOut' });
 
-        const btnShadow = this.add.graphics();
-        btnShadow.fillStyle(0x3B8C78, 1);
-        btnShadow.fillRoundedRect(-btnWidth / 2, -btnHeight / 2 + 8, btnWidth, btnHeight, 30);
-
-        const btnMain = this.add.graphics();
-        btnMain.fillGradientStyle(0x7DD1B6, 0x7DD1B6, 0x4FB89D, 0x4FB89D, 1);
-        btnMain.fillRoundedRect(-btnWidth / 2, -btnHeight / 2, btnWidth, btnHeight, 30);
-
-        const btnText = this.add.text(0, 0, 'Começar Fase', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '24px',
-            color: '#ffffff',
-            stroke: '#2E8B57',
-            strokeThickness: 2
-        }).setOrigin(0.5);
-
-        btnContainer.add([btnShadow, btnMain, btnText]);
-        btnContainer.setSize(btnWidth, btnHeight).setInteractive({ useHandCursor: true });
-
-        btnContainer.on('pointerdown', () => {
-            SoundManager.play('click');
-            btnMain.y = 4;
-            btnText.y = 4;
-            this.time.delayedCall(100, () => {
-                this.scene.start('MainGameScene');
-            });
-        });
-
-        // Floating stars effect
-        const star1 = this.add.text(70, btnY - 50, '⭐', { fontSize: '32px' }).setAlpha(0.6);
-        const star2 = this.add.text(width - 70, btnY - 70, '✨', { fontSize: '24px' }).setAlpha(0.6);
-
-        this.tweens.add({
-            targets: [star1, star2],
-            y: '-=10',
-            duration: 2000,
-            yoyo: true,
-            repeat: -1,
-            ease: 'Sine.easeInOut'
-        });
+        if (isB || isC) this.time.delayedCall(500, () => burst(this, cx, cardY + 10, { count: 20, tint: isC ? [0xCE93D8, 0x9575CD] : [0xFFE082, 0xFFFFFF] }));
     }
 }
+
+// ============================================================ Main game
 
 type RoundContext = {
     initialSum: number;
@@ -590,57 +263,57 @@ type RoundContext = {
     specialCondition: string;
 };
 
+type DieSprite = { die: Phaser.GameObjects.Image; shadow: Phaser.GameObjects.Image };
+
+const DIE_DISPLAY = 70;
+const DIE_SCALE = DIE_DISPLAY / DIE_SIZE;
+const TRAY_Y = 300;
+const DICE_Y = 284;
+const DICE_X = [100, 200, 300];
+
 class MainGameScene extends Phaser.Scene {
     dice1Value!: number;
     dice2Value!: number;
-    dice1Text!: Phaser.GameObjects.Text;
-    dice2Text!: Phaser.GameObjects.Text;
-    choiceUiGroup!: Phaser.GameObjects.Group;
-    cardUiGroup!: Phaser.GameObjects.Group;
-    isRolling!: boolean;
     dice3Value!: number;
     currentHand: Card[] = [];
-
     initialRoundContext!: RoundContext;
     currentRoundContext!: RoundContext;
     playedCardsThisRound: Card[] = [];
 
-    // Modal properties
-    deckViewerGroup!: Phaser.GameObjects.Group;
-    modalGroup!: Phaser.GameObjects.Group;
-    isModalOpen = false;
-
-    // Relic properties
-    relicsDisplayGroup!: Phaser.GameObjects.Group;
-    firstMochiPlayedThisTurn!: boolean;
-    pawRerollUsedThisTurn!: boolean;
-
-    // UI elements
-    phaseText!: Phaser.GameObjects.Text;
-    rollsText!: Phaser.GameObjects.Text;
-    goalText!: Phaser.GameObjects.Text;
-    totalScoreText!: Phaser.GameObjects.Text;
-    conditionText!: Phaser.GameObjects.Text;
-    progressBarFill!: Phaser.GameObjects.Graphics;
-    progressBarTrack!: Phaser.GameObjects.Graphics;
-    progressPercentageText!: Phaser.GameObjects.Text;
-    catTargetIcon!: Phaser.GameObjects.Image;
-    deckText!: Phaser.GameObjects.Text;
+    busy = false;
     isChoiceActive = false;
-    teamCardsGroup!: Phaser.GameObjects.Group;
-    tooltipGroup!: Phaser.GameObjects.Group;
+    openModals = 0;
+    firstMochiPlayedThisTurn = false;
+    pawRerollUsedThisTurn = false;
 
-    // FIX: Declare Phaser properties to resolve TypeScript errors.
-    add!: Phaser.GameObjects.GameObjectFactory;
-    cameras!: Phaser.Cameras.Scene2D.CameraManager;
-    children!: Phaser.GameObjects.DisplayList;
-    registry!: Phaser.Data.DataManager;
-    scene!: Phaser.Scenes.ScenePlugin;
-    time!: Phaser.Time.Clock;
-    tweens!: Phaser.Tweens.TweenManager;
-    textures!: Phaser.Textures.TextureManager;
+    // sprites
+    dice!: DieSprite[];
+    slot3!: Phaser.GameObjects.Container;
+    opText1!: Phaser.GameObjects.Text;
+    opText2!: Phaser.GameObjects.Text;
+    resultText!: Phaser.GameObjects.Text;
+    hintText!: Phaser.GameObjects.Text;
+    playedRow!: Phaser.GameObjects.Container;
+    rerollBtn?: Phaser.GameObjects.Container;
+    choiceButtons!: Phaser.GameObjects.Container;
+    handLayer!: Phaser.GameObjects.Container;
+    teamStrip!: Phaser.GameObjects.Container;
+    teamCards!: Phaser.GameObjects.Container;
+    relicsRow!: Phaser.GameObjects.Container;
+
+    // HUD
+    rollsText!: Phaser.GameObjects.Text;
+    scoreText!: Phaser.GameObjects.Text;
+    goalText!: Phaser.GameObjects.Text;
+    scoreChip!: Phaser.GameObjects.Container;
+    progressFill!: Phaser.GameObjects.Graphics;
+    progressText!: Phaser.GameObjects.Text;
+    progressCat!: Phaser.GameObjects.Image;
+    displayedScore = 0;
 
     constructor() { super('MainGameScene'); }
+
+    get isModalOpen() { return this.openModals > 0; }
 
     hasRelic(relicId: string): boolean {
         const relics: Relic[] = this.registry.get('playerRelics') || [];
@@ -648,402 +321,296 @@ class MainGameScene extends Phaser.Scene {
     }
 
     init() {
-        this.isRolling = false;
+        this.busy = false;
+        this.isChoiceActive = false;
         this.playedCardsThisRound = [];
-        this.isModalOpen = false;
+        this.openModals = 0;
         this.firstMochiPlayedThisTurn = false;
         this.pawRerollUsedThisTurn = false;
+        this.rerollBtn = undefined;
     }
 
     create() {
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-
-        // Background - Using the new fase background
-        this.add.image(centerX, height / 2, 'fundo_fase').setDisplaySize(width, height);
-
-        this.choiceUiGroup = this.add.group();
-        this.cardUiGroup = this.add.group();
-        this.deckViewerGroup = this.add.group();
-        this.relicsDisplayGroup = this.add.group();
-        this.teamCardsGroup = this.add.group();
-        this.tooltipGroup = this.add.group();
-        this.modalGroup = this.add.group();
-        this.deckViewerGroup.setVisible(false);
-        this.modalGroup.setVisible(false);
-
-        this.createUI();
-        this.startNewRoll();
-    }
-
-    createUI() {
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-
-        // --- Header Section ---
-        const headerTop = this.add.graphics();
-        headerTop.fillStyle(COLORS.headerPink, 1);
-        headerTop.fillRoundedRect(0, -20, width, 140, { tl: 0, tr: 0, bl: 40, br: 40 });
-        headerTop.depth = 10;
-
-        const phase = this.registry.get('currentPhase');
-        this.phaseText = this.add.text(centerX, 45, `🐾 Fase ${phase}: Gatos Sortudos 🐾`, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '22px',
-            color: '#5D4037'
-        }).setOrigin(0.5).setDepth(11);
-
-        // Stats Pill
-        const pillWidth = 260;
-        const pillHeight = 40;
-        const pillY = 95;
-
-        const statsPillBg = this.add.graphics();
-        statsPillBg.fillStyle(0xffffff, 0.5);
-        statsPillBg.fillRoundedRect(centerX - pillWidth / 2, pillY - pillHeight / 2, pillWidth, pillHeight, 20);
-        statsPillBg.lineStyle(2, 0xffffff, 0.8);
-        statsPillBg.strokeRoundedRect(centerX - pillWidth / 2, pillY - pillHeight / 2, pillWidth, pillHeight, 20);
-        statsPillBg.depth = 11;
-
-        const statsContainer = this.add.container(centerX, pillY).setDepth(12);
-        this.rollsText = this.add.text(-60, 0, 'Rolagens: 0', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '14px',
-            color: '#5D4037'
-        }).setOrigin(0.5);
-
-        const divider = this.add.rectangle(0, 0, 1, 15, 0x5D4037, 0.3);
-
-        this.totalScoreText = this.add.text(70, 0, '0 / 10.000', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '14px',
-            color: '#5D4037'
-        }).setOrigin(0.5);
-
-        statsContainer.add([this.rollsText, divider, this.totalScoreText]);
-
-        // --- Progress Section ---
-        const progressY = 175;
-        const barWidth = 300;
-        const barHeight = 32;
-
-        this.progressBarTrack = this.add.graphics();
-        this.progressBarTrack.fillStyle(COLORS.statsBlue, 1);
-        this.progressBarTrack.fillRoundedRect(centerX - barWidth / 2, progressY - barHeight / 2, barWidth, barHeight, 16);
-        this.progressBarTrack.lineStyle(4, 0xffffff, 1);
-        this.progressBarTrack.strokeRoundedRect(centerX - barWidth / 2, progressY - barHeight / 2, barWidth, barHeight, 16);
-
-        this.progressBarFill = this.add.graphics();
-        this.progressBarFill.setDepth(1);
-
-        this.progressPercentageText = this.add.text(centerX, progressY, '0%', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '12px',
-            color: '#5D4037'
-        }).setOrigin(0.5).setDepth(2);
-
-        this.catTargetIcon = this.add.image(centerX + barWidth / 2 + 5, progressY, 'gato_meta').setDisplaySize(40, 40).setDepth(3);
-
-        this.goalText = this.add.text(centerX, progressY + 30, 'Meta do Estágio: 0 Pontos', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '12px',
-            color: '#5D4037'
-        }).setOrigin(0.5).setAlpha(0.7);
-
-        // --- Dice Section (Visual Placement) ---
-        const diceY = 280;
-        this.dice1Text = this.add.text(centerX - 80, diceY + 20, '⚀', { fontSize: '96px', color: '#000000' }).setOrigin(0.5).setAngle(-15).setVisible(false);
-        this.dice2Text = this.add.text(centerX + 80, diceY + 20, '⚀', { fontSize: '96px', color: '#000000' }).setOrigin(0.5).setAngle(15).setVisible(false);
-
-        // --- Control Section (Buttons) ---
-        const controlY = 440;
-        const addBtn = this.add.container(centerX - 80, controlY);
-        const addBg = this.add.circle(0, 0, 40, COLORS.btnGreen).setStrokeStyle(4, 0xffffff);
-        const addLabel = this.add.text(0, -5, '+', { fontFamily: '"Fredoka One"', fontSize: '40px', color: '#ffffff' }).setOrigin(0.5);
-        const addTextShort = this.add.text(0, 50, 'Adicionar', { fontFamily: '"Fredoka One"', fontSize: '14px', color: '#166534' }).setOrigin(0.5);
-        addBtn.add([addBg, addLabel, addTextShort]);
-        addBtn.setSize(80, 80).setInteractive({ useHandCursor: true });
-        addBtn.on('pointerdown', () => this.handleChoice('add'));
-
-        const subBtn = this.add.container(centerX + 80, controlY);
-        const subBg = this.add.circle(0, 0, 40, COLORS.btnRed).setStrokeStyle(4, 0xffffff);
-        const subLabel = this.add.text(0, -5, '-', { fontFamily: '"Fredoka One"', fontSize: '40px', color: '#ffffff' }).setOrigin(0.5);
-        const subTextShort = this.add.text(0, 50, 'Subtrair', { fontFamily: '"Fredoka One"', fontSize: '14px', color: '#991b1b' }).setOrigin(0.5);
-        subBtn.add([subBg, subLabel, subTextShort]);
-        subBtn.setSize(80, 80).setInteractive({ useHandCursor: true });
-        subBtn.on('pointerdown', () => this.handleChoice('subtract'));
-
-        this.choiceUiGroup.add(addBtn);
-        this.choiceUiGroup.add(subBtn);
-        this.choiceUiGroup.getChildren().forEach(c => (c as any).setVisible?.(false));
-
-        // --- Team Section (Cards at bottom) ---
-        const teamY = 580;
-        const teamBgSection = this.add.graphics();
-        teamBgSection.fillStyle(COLORS.cardsPink, 1);
-        teamBgSection.fillRoundedRect(-20, teamY - 20, width + 40, 150, { tl: 30, tr: 30, bl: 0, br: 0 });
-        this.add.text(centerX, teamY, 'Seu Time', { fontFamily: '"Fredoka One"', fontSize: '16px', color: '#9f1239' }).setOrigin(0.5);
-
-        // --- Deck Button ---
-        const deckBtn = this.add.container(width - 50, height - 50);
-        const deckImg = this.add.image(0, 0, 'btn_baralho').setDisplaySize(55, 40);
-
-        deckBtn.add([deckImg]);
-        deckBtn.setSize(55, 40).setInteractive({ useHandCursor: true });
-        deckBtn.setDepth(15);
-        deckBtn.on('pointerdown', () => {
-            SoundManager.play('click');
-            this.openDeckViewer();
-        });
-
+        enterScene(this);
+        backdrop(this, 'fundo_fase', { tint: [0xF8BBD0] });
+        this.displayedScore = this.registry.get('totalScore');
+        this.createHUD();
+        this.createBoard();
+        this.createTeamStrip();
         this.updateUI();
+        this.time.delayedCall(350, () => this.startNewRoll());
     }
 
-    updateRelicsUI() {
-        this.relicsDisplayGroup.clear(true, true);
-        const relics: Relic[] = this.registry.get('playerRelics') || [];
-        if (relics.length === 0) return;
+    // ------------------------------------------------------------ HUD
 
-        const { width, height } = this.cameras.main;
-        const startX = 30;
-        const startY = 675; // Near the bottom edge
-        const relicStyle = { fontSize: '20px' };
+    createHUD() {
+        const { width } = this.cameras.main;
+        const cx = width / 2;
+        const phase = this.registry.get('currentPhase');
+        const condition = this.registry.get('currentCondition') as PhaseCondition;
 
-        relics.forEach((relic, index) => {
-            const relicEmoji = this.add.text(startX + (index * 35), startY, relic.emoji, relicStyle).setInteractive({ useHandCursor: true }).setDepth(20);
+        panel(this, cx, 58, 384, 110, { radius: 28, fill: ['#FFD9E4', '#FFC2D2'], stroke: '#FFFFFF', strokeWidth: 4, shadow: true }).setDepth(10);
+        txt(this, cx, 26, phase === FINAL_PHASE ? '🐾 Fase Final 🐾' : `🐾 Fase ${phase} 🐾`, 22, INK).setDepth(11);
 
-            relicEmoji.on('pointerdown', () => {
-                if (this.isModalOpen) return;
-                SoundManager.play('click');
-                this.showInfoModal(relic);
-            });
+        const rolls = chip(this, 78, 64, 112, '🎲', '0');
+        const score = chip(this, 200, 64, 124, '⭐', '0');
+        const goal = chip(this, 322, 64, 112, '🎯', '0');
+        [rolls, score, goal].forEach(c => c.container.setDepth(11));
+        this.rollsText = rolls.valueText;
+        this.scoreText = score.valueText;
+        this.goalText = goal.valueText;
+        this.scoreChip = score.container;
 
-            this.relicsDisplayGroup.add(relicEmoji);
-        });
+        let condLabel = 'Fase neutra • sem condição especial';
+        let condColor = INK_SOFT;
+        if (condition !== 'NONE') {
+            condLabel = CONDITION_DESCRIPTIONS[condition];
+            condColor = isCurse(condition) ? '#8E44AD' : '#C77700';
+        }
+        txt(this, cx, 96, condLabel, 12, condColor, { fontFamily: BODY_FONT, fontStyle: '800' }).setDepth(11);
+
+        // Progress bar
+        const barY = 136;
+        panel(this, cx, barY, 312, 26, { radius: 13, fill: ['#D7F3F8', '#B2EBF2'], stroke: '#FFFFFF', strokeWidth: 3, shadow: true }).setDepth(10);
+        this.progressFill = this.add.graphics().setDepth(11);
+        this.progressText = txt(this, cx, barY, '0%', 13, INK).setDepth(12);
+        this.progressCat = this.add.image(cx - 150, barY, 'gato_meta').setDisplaySize(34, 32).setDepth(13);
     }
 
     updateUI() {
-        const currentScore = this.registry.get('totalScore');
         const goal = this.registry.get('stageGoal');
         const rollsLeft = this.registry.get('totalRollsLeft');
-        const phase = this.registry.get('currentPhase');
-
-        if (this.rollsText) this.rollsText.setText(`Rolagens: ${rollsLeft}`);
-        if (this.totalScoreText) this.totalScoreText.setText(`${currentScore} / ${goal}`);
-        if (this.goalText) this.goalText.setText(`Meta do Estágio: ${goal} Pontos`);
-
+        this.rollsText.setText(`${rollsLeft}`).setColor(rollsLeft <= 1 ? NEGATIVE : INK);
+        this.goalText.setText(goal.toLocaleString('pt-BR'));
+        this.scoreText.setText(Math.floor(this.displayedScore).toLocaleString('pt-BR'));
         this.updateProgressBar();
         this.updateTeamUI();
     }
 
-    updateTeamUI() {
-        if (!this.teamCardsGroup) return;
-        this.teamCardsGroup.clear(true, true);
-        const deck: Card[] = this.registry.get('playerDeck') || [];
+    updateProgressBar() {
+        const goal = this.registry.get('stageGoal');
+        const previousGoal = this.registry.get('previousGoal');
+        const progress = Phaser.Math.Clamp((this.displayedScore - previousGoal) / (goal - previousGoal), 0, 1);
+        const cx = this.cameras.main.width / 2;
+        const barW = 300, barY = 136;
+        this.progressFill.clear();
+        if (progress > 0) {
+            const w = Math.max(16, barW * progress);
+            this.progressFill.fillStyle(0xFFD54F, 1).fillRoundedRect(cx - barW / 2, barY - 8, w, 16, 8);
+            this.progressFill.fillStyle(0xFFFFFF, 0.5).fillRoundedRect(cx - barW / 2 + 4, barY - 6, Math.max(8, w - 8), 4, 2);
+        }
+        this.progressText.setText(`${Math.floor(progress * 100)}%`);
+        this.progressCat.x = cx - barW / 2 + barW * progress;
+    }
+
+    // ------------------------------------------------------------ board
+
+    createBoard() {
         const { width } = this.cameras.main;
-        const teamY = 600;
+        const cx = width / 2;
+        panel(this, cx, TRAY_Y, 370, 190, { radius: 32, fill: ['rgba(255,252,246,0.92)', 'rgba(253,240,226,0.92)'], stroke: '#FFFFFF', strokeWidth: 4, shadow: true }).setDepth(5);
+        // felt
+        panel(this, cx, TRAY_Y - 14, 340, 120, { radius: 24, fill: ['#FDE7EE', '#F9D3DF'], stroke: '#F4BFD0', strokeWidth: 2 }).setDepth(5);
 
-        const cardWidth = 75;
-        const cardHeight = 105;
-        const spacing = 12;
+        this.dice = [0, 1, 2].map(i => ({
+            shadow: this.add.image(DICE_X[i], DICE_Y + 36, 'fx_shadow').setDisplaySize(70, 20).setDepth(6).setVisible(false),
+            die: this.add.image(DICE_X[i], DICE_Y, dieKey(i === 2 ? 'pink' : 'white', 1)).setScale(DIE_SCALE).setDepth(7).setVisible(false),
+        }));
 
-        // Align to the left to avoid button on the right
-        const startX = 35;
+        // Placeholder slot for the 3rd die
+        this.slot3 = this.add.container(DICE_X[2], DICE_Y).setDepth(6);
+        const slotG = this.add.graphics();
+        slotG.lineStyle(3, 0xF48FB1, 0.7);
+        slotG.strokeRoundedRect(-32, -32, 64, 64, 16);
+        slotG.fillStyle(0xFFFFFF, 0.5).fillRoundedRect(-32, -32, 64, 64, 16);
+        this.slot3.add([slotG, txt(this, 0, 0, '?', 34, '#F48FB1')]);
+        this.tweens.add({ targets: this.slot3, scale: 1.06, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
-        deck.forEach((card, index) => {
-            const x = startX + index * (cardWidth + spacing) + cardWidth / 2;
-            const cardImg = this.add.container(x, teamY + 45);
+        this.opText1 = txt(this, (DICE_X[0] + DICE_X[1]) / 2, DICE_Y, '+', 26, INK_SOFT).setDepth(8).setAlpha(0);
+        this.opText2 = txt(this, (DICE_X[1] + DICE_X[2]) / 2, DICE_Y, '±', 26, INK_SOFT).setDepth(8).setAlpha(0);
+        this.resultText = txt(this, cx, TRAY_Y + 72, '', 26, INK, { stroke: '#FFFFFF', strokeThickness: 6 }).setDepth(8);
+        this.playedRow = this.add.container(cx, TRAY_Y - 108).setDepth(9);
+        this.hintText = txt(this, cx, 418, '', 17, INK, { stroke: '#FFFFFF', strokeThickness: 5 }).setDepth(8);
 
-            const bg = this.add.graphics();
-            bg.fillStyle(0xffffff, 1);
-            bg.fillRoundedRect(-cardWidth / 2, -cardHeight / 2, cardWidth, cardHeight, 10);
-            bg.lineStyle(2, 0x000000, 0.2);
-            bg.strokeRoundedRect(-cardWidth / 2, -cardHeight / 2, cardWidth, cardHeight, 10);
+        this.choiceButtons = this.add.container(0, 0).setDepth(20);
+        const add = roundButton(this, cx - 75, 486, '+', 'Somar', 'green', () => this.handleChoice('add'));
+        const sub = roundButton(this, cx + 75, 486, '−', 'Subtrair', 'red', () => this.handleChoice('subtract'));
+        this.choiceButtons.add([add, sub]);
+        this.choiceButtons.setVisible(false);
 
-            let icon;
-            if (card.image && this.textures.exists(card.id)) {
-                icon = this.add.image(0, 0, card.id).setDisplaySize(cardWidth * 0.85, cardWidth * 0.85);
-            } else {
-                icon = this.add.text(0, 0, card.emoji, { fontSize: '36px' }).setOrigin(0.5);
-            }
+        this.handLayer = this.add.container(0, 0).setDepth(30);
+    }
 
-            cardImg.add([bg, icon]);
-            cardImg.setSize(cardWidth, cardHeight);
-            cardImg.setInteractive({ useHandCursor: true });
+    // ------------------------------------------------------------ team strip
 
-            cardImg.on('pointerdown', () => {
-                this.hideCardTooltip();
-                this.showInfoModal(card);
-            });
+    createTeamStrip() {
+        const { width, height } = this.cameras.main;
+        this.teamStrip = this.add.container(0, 0).setDepth(40);
+        this.teamStrip.add(panel(this, width / 2, height - 52, 396, 128, { radius: 30, fill: ['#FFD3DC', '#FFC0CD'], stroke: '#FFFFFF', strokeWidth: 4, shadow: true }));
+        this.teamStrip.add(this.add.text(24, height - 106, 'Seu Time', { fontFamily: FONT, fontSize: '16px', color: '#9F1239' }).setOrigin(0, 0.5));
 
-            cardImg.on('pointerover', () => this.showCardTooltip(x, teamY - 10, card));
-            cardImg.on('pointerout', () => this.hideCardTooltip());
+        this.relicsRow = this.add.container(0, 0);
+        this.teamCards = this.add.container(0, 0);
+        this.teamStrip.add([this.relicsRow, this.teamCards]);
 
-            this.teamCardsGroup.add(cardImg);
+        const deckBtn = this.add.image(width - 44, height - 44, 'btn_baralho').setDisplaySize(64, 56).setInteractive({ useHandCursor: true });
+        deckBtn.on('pointerover', () => this.tweens.add({ targets: deckBtn, angle: -6, duration: 120 }));
+        deckBtn.on('pointerout', () => this.tweens.add({ targets: deckBtn, angle: 0, duration: 120 }));
+        deckBtn.on('pointerdown', () => { if (!this.isModalOpen) this.openDeckViewer(); });
+        this.teamStrip.add(deckBtn);
+    }
+
+    showTeamStrip(show: boolean) {
+        const { height } = this.cameras.main;
+        this.tweens.add({ targets: this.teamStrip, y: show ? 0 : height * 0.3, alpha: show ? 1 : 0, duration: 300, ease: show ? 'Back.easeOut' : 'Cubic.easeIn' });
+    }
+
+    updateTeamUI() {
+        const { width, height } = this.cameras.main;
+        this.teamCards.removeAll(true);
+        this.relicsRow.removeAll(true);
+
+        const deck: Card[] = this.registry.get('playerDeck') || [];
+        const cardW = 48;
+        const area = width - 110 - 20;
+        const step = deck.length > 1 ? Math.min(cardW + 8, (area - cardW) / (deck.length - 1)) : 0;
+        deck.forEach((card, i) => {
+            const x = 20 + cardW / 2 + i * step;
+            const y = height - 50;
+            const view = cardView(this, card, cardW, { shadow: false });
+            view.setPosition(x, y).setAngle((i - (deck.length - 1) / 2) * 1.5);
+            view.setInteractive({ useHandCursor: true });
+            view.on('pointerover', () => this.tweens.add({ targets: view, y: y - 10, duration: 120 }));
+            view.on('pointerout', () => this.tweens.add({ targets: view, y, duration: 120 }));
+            view.on('pointerdown', () => { if (!this.isModalOpen) this.showInfoModal(card); });
+            this.teamCards.add(view);
+        });
+        if (deck.length === 0) {
+            this.teamCards.add(txt(this, 140, height - 50, 'Sem cartas no baralho', 14, '#C2185B'));
+        }
+
+        const relics: Relic[] = this.registry.get('playerRelics') || [];
+        relics.forEach((relic, i) => {
+            const x = 116 + i * 28;
+            const y = height - 106;
+            const c = this.add.container(x, y);
+            c.add(this.add.circle(0, 0, 12, 0xFFFFFF, 0.9).setStrokeStyle(2, RARITY[relic.rarity].color));
+            c.add(this.add.text(0, 0, relic.emoji, { fontSize: '13px' }).setOrigin(0.5));
+            c.setSize(26, 26).setInteractive({ useHandCursor: true });
+            c.on('pointerdown', () => { if (!this.isModalOpen) this.showInfoModal(relic); });
+            this.relicsRow.add(c);
         });
     }
 
-    showCardTooltip(x: number, y: number, card: Card | Relic) {
-        this.hideCardTooltip();
-        const tooltipBg = this.add.graphics();
-        tooltipBg.fillStyle(0x000000, 0.85);
+    // ------------------------------------------------------------ dice
 
-        const padding = 10;
-        const textStyle = { fontFamily: 'Nunito', fontSize: '12px', color: '#ffffff', wordWrap: { width: 180 } };
-        const nameText = this.add.text(0, 0, card.name, { ...textStyle, fontStyle: 'bold', color: '#ffcf33' }).setOrigin(0.5);
-        const descText = this.add.text(0, 20, card.description, textStyle).setOrigin(0.5);
+    /** Tumbling roll animation for one die. */
+    animateDie(index: number, finalValue: number, delay: number, onLand?: () => void) {
+        const { die, shadow } = this.dice[index];
+        const theme = index === 2 ? 'pink' : 'white';
+        const targetX = DICE_X[index];
+        die.setVisible(true).setPosition(targetX + Phaser.Math.Between(-90, 90), DICE_Y - 170).setScale(DIE_SCALE * 0.6).setAngle(Phaser.Math.Between(-180, 180));
+        shadow.setVisible(true).setPosition(die.x, DICE_Y + 36).setAlpha(0.2).setDisplaySize(30, 10);
 
-        const width = Math.max(nameText.width, descText.width) + padding * 2;
-        const height = nameText.height + descText.height + padding * 3;
+        const shuffle = this.time.addEvent({
+            delay: 70, repeat: 12, startAt: 0,
+            callback: () => die.setTexture(dieKey(theme, Phaser.Math.Between(1, 6))),
+        });
+        shuffle.paused = true;
+        this.time.delayedCall(delay, () => { shuffle.paused = false; });
 
-        tooltipBg.fillRoundedRect(-width / 2, -height / 2, width, height, 8);
-        tooltipBg.lineStyle(1, 0xffffff, 0.3).strokeRoundedRect(-width / 2, -height / 2, width, height, 8);
-
-        const container = this.add.container(x, y - height / 2);
-        container.add([tooltipBg, nameText, descText]);
-        container.setDepth(100);
-        this.tooltipGroup.add(container);
+        this.tweens.add({ targets: die, x: targetX, scale: DIE_SCALE, angle: Phaser.Math.Between(2, 3) * 360 * (Math.random() < 0.5 ? -1 : 1), duration: 850, delay, ease: 'Cubic.easeOut' });
+        this.tweens.add({ targets: shadow, x: targetX, alpha: 0.8, displayWidth: 70, displayHeight: 20, duration: 850, delay, ease: 'Cubic.easeOut' });
+        this.tweens.add({
+            targets: die, y: DICE_Y, duration: 850, delay, ease: 'Bounce.easeOut',
+            onComplete: () => {
+                shuffle.remove();
+                die.setTexture(dieKey(theme, finalValue)).setAngle(0);
+                SoundManager.play('land');
+                burst(this, targetX, DICE_Y + 30, { texture: 'fx_glow', count: 8, speed: [40, 100], scale: [0.5, 0], lifespan: 400, tint: [0xFFFFFF, 0xFCE4EC] });
+                this.tweens.add({ targets: die, scaleX: DIE_SCALE * 1.15, scaleY: DIE_SCALE * 0.85, duration: 80, yoyo: true });
+                onLand?.();
+            },
+        });
     }
 
-    hideCardTooltip() {
-        this.tooltipGroup.clear(true, true);
-    }
-
-    updateProgressBar() {
-        const currentScore = this.registry.get('totalScore');
-        const goal = this.registry.get('stageGoal');
-        const previousGoal = this.registry.get('previousGoal');
-
-        let progress = (currentScore - previousGoal) / (goal - previousGoal);
-        progress = Phaser.Math.Clamp(progress, 0, 1);
-
-        const barWidth = 300;
-        const barHeight = 32;
-        const centerX = this.cameras.main.width / 2;
-        const progressY = 175;
-
-        if (this.progressBarFill) {
-            this.progressBarFill.clear();
-            this.progressBarFill.fillStyle(COLORS.progressYellow, 1);
-            if (progress > 0) {
-                this.progressBarFill.fillRoundedRect(centerX - barWidth / 2 + 4, progressY - barHeight / 2 + 4, (barWidth - 8) * progress, barHeight - 8, 12);
-            }
-        }
-
-        if (this.progressPercentageText) {
-            this.progressPercentageText.setText(`${Math.floor(progress * 100)}%`);
-        }
+    resetBoard() {
+        this.dice.forEach(d => { d.die.setVisible(false); d.shadow.setVisible(false); });
+        this.slot3.setVisible(true).setAlpha(1);
+        this.opText1.setAlpha(0);
+        this.opText2.setAlpha(0).setText('±');
+        this.resultText.setText('');
+        this.hintText.setText('');
+        this.playedRow.removeAll(true);
+        this.handLayer.removeAll(true);
+        this.rerollBtn?.destroy();
+        this.rerollBtn = undefined;
     }
 
     startNewRoll(isReroll = false) {
-        if (this.isRolling || this.isModalOpen) return;
-        this.isRolling = true;
-        if (!isReroll) {
-            this.pawRerollUsedThisTurn = false;
+        if (this.busy) return;
+        if (this.isModalOpen) {
+            // wait for the player to close the dialog instead of freezing the turn
+            this.time.delayedCall(200, () => this.startNewRoll(isReroll));
+            return;
         }
+        this.busy = true;
+        if (!isReroll) this.pawRerollUsedThisTurn = false;
 
-        // Hide choice buttons instead of clearing the group
-        this.choiceUiGroup.getChildren().forEach(c => (c as any).setVisible?.(false));
-        this.cardUiGroup.clear(true, true);
-        this.children.list.filter(c => c.getData('isCardUI')).forEach(c => c.destroy());
+        this.choiceButtons.setVisible(false);
+        this.isChoiceActive = false;
         this.playedCardsThisRound = [];
         this.firstMochiPlayedThisTurn = false;
-        this.isChoiceActive = false;
+        this.resetBoard();
+        this.showTeamStrip(true);
 
         if (!isReroll) this.registry.set('totalRollsLeft', this.registry.get('totalRollsLeft') - 1);
         this.updateUI();
 
         this.dice1Value = Phaser.Math.Between(1, 6);
         this.dice2Value = Phaser.Math.Between(1, 6);
+        if (this.hasRelic('cosmic_whisker')) this.dice1Value = 6;
 
-        if (this.hasRelic('cosmic_whisker')) {
-            this.dice1Value = 6;
-        }
-
-        this.dice1Text.setVisible(true).setText(DICE_EMOJIS[this.dice1Value - 1]);
-        this.dice2Text.setVisible(true).setText(DICE_EMOJIS[this.dice2Value - 1]);
-
-        this.rollAnimation();
-    }
-
-    rollAnimation() {
         SoundManager.play('roll');
-        this.tweens.add({
-            targets: [this.dice1Text, this.dice2Text],
-            angle: 360, duration: 1000, ease: 'Cubic.easeOut',
-            onUpdate: () => {
-                this.dice1Text.setText(DICE_EMOJIS[Phaser.Math.Between(0, 5)]);
-                this.dice2Text.setText(DICE_EMOJIS[Phaser.Math.Between(0, 5)]);
-            },
-            onComplete: () => {
-                this.dice1Text.setAngle(0).setText(DICE_EMOJIS[this.dice1Value - 1]);
-                this.dice2Text.setAngle(0).setText(DICE_EMOJIS[this.dice2Value - 1]);
-                this.showChoiceUI();
-            }
+        this.animateDie(0, this.dice1Value, 0);
+        this.animateDie(1, this.dice2Value, 120, () => {
+            this.tweens.add({ targets: this.opText1, alpha: 1, duration: 200 });
+            this.busy = false;
+            this.showChoiceUI();
         });
     }
 
     showChoiceUI() {
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-        const preliminarySum = this.dice1Value + this.dice2Value;
-
-        const sumText = this.add.text(centerX, 230, `Soma: ${preliminarySum}`, {
-            fontFamily: '"Fredoka One"',
-            fontSize: '24px',
-            color: '#5D4037'
-        }).setOrigin(0.5);
-
-        const instruction = this.add.text(centerX, 260, 'Somar ou Subtrair o próximo dado?', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '16px',
-            color: '#5D4037',
-            align: 'center',
-            wordWrap: { width: 300 }
-        }).setOrigin(0.5);
+        const cx = this.cameras.main.width / 2;
+        const sum = this.dice1Value + this.dice2Value;
+        this.resultText.setText(`Soma: ${sum}`).setColor(INK).setScale(0.5);
+        this.tweens.add({ targets: this.resultText, scale: 1, duration: 250, ease: 'Back.easeOut' });
+        this.hintText.setText('Somar ou subtrair o 3º dado?');
 
         if (this.hasRelic('lucky_paw') && !this.pawRerollUsedThisTurn) {
-            const rerollBtn = this.add.container(centerX, 200);
-            const rerollBg = this.add.graphics();
-            rerollBg.fillStyle(0x4f46e5, 1);
-            rerollBg.fillRoundedRect(-80, -15, 160, 30, 15);
-            const rerollText = this.add.text(0, 0, 'Rolar de Novo 🐾', {
-                fontFamily: '"Fredoka One"',
-                fontSize: '14px',
-                color: '#ffffff'
-            }).setOrigin(0.5);
-            rerollBtn.add([rerollBg, rerollText]);
-            rerollBtn.setSize(160, 30).setInteractive({ useHandCursor: true });
-
-            rerollBtn.on('pointerdown', () => {
-                if (this.isModalOpen) return;
-                SoundManager.play('click');
+            this.rerollBtn = button(this, cx + 112, TRAY_Y - 108, '🐾 Rolar de novo', () => {
+                if (this.isModalOpen || !this.isChoiceActive) return;
                 this.pawRerollUsedThisTurn = true;
-                this.choiceUiGroup.getChildren().forEach(c => (c as any).setVisible?.(false));
-                this.dice1Text.setVisible(false);
-                this.dice2Text.setVisible(false);
+                this.rerollBtn?.destroy();
+                this.rerollBtn = undefined;
                 this.startNewRoll(true);
-            });
-            this.choiceUiGroup.add(rerollBtn);
+            }, { w: 138, h: 32, style: 'purple', fontSize: 13 }).setDepth(25);
         }
 
-        this.choiceUiGroup.add(sumText);
-        this.choiceUiGroup.add(instruction);
-
-        // Show the pre-created buttons from createUI
-        this.choiceUiGroup.getChildren().forEach(c => (c as any).setVisible?.(true));
+        this.choiceButtons.setVisible(true).setAlpha(0);
+        this.tweens.add({ targets: this.choiceButtons, alpha: 1, duration: 200 });
         this.isChoiceActive = true;
     }
 
-    private handleChoice(operation: 'add' | 'subtract') {
+    handleChoice(operation: 'add' | 'subtract') {
         if (this.isModalOpen || !this.isChoiceActive) return;
-        SoundManager.play('click');
         this.isChoiceActive = false;
-
-        // Hide only the choice buttons
-        this.choiceUiGroup.getChildren().forEach(c => (c as any).setVisible?.(false));
-        // Destroy only the temp texts (Soma and Instruction)
-        this.choiceUiGroup.getChildren().filter(c => c.type === 'Text').forEach(t => t.destroy());
+        this.choiceButtons.setVisible(false);
+        this.rerollBtn?.destroy();
+        this.rerollBtn = undefined;
+        this.hintText.setText('');
+        this.opText2.setText(operation === 'add' ? '+' : '−').setAlpha(1).setColor(operation === 'add' ? POSITIVE : NEGATIVE);
+        this.tweens.add({ targets: this.opText2, scale: { from: 1.8, to: 1 }, duration: 250, ease: 'Back.easeOut' });
 
         const preliminarySum = this.dice1Value + this.dice2Value;
         this.initialRoundContext = { initialSum: preliminarySum, operation, dice3Value: 0, finalSum: preliminarySum, pointsMultiplier: 1, flatPoints: 0, specialCondition: '' };
@@ -1051,78 +618,63 @@ class MainGameScene extends Phaser.Scene {
     }
 
     rollThirdDice(initialSum: number, operation: 'add' | 'subtract', isReroll = false) {
-        if (this.isModalOpen) return;
+        this.busy = true;
+        this.dice3Value = Phaser.Math.Between(1, 6);
+        if (this.hasRelic('destiny_yarn') && this.dice3Value === 1) this.dice3Value = 3;
+
+        this.tweens.add({ targets: this.slot3, alpha: 0, duration: 150 });
         SoundManager.play('roll');
-        const centerX = this.cameras.main.width / 2;
-        const diceY = 280;
-
-        this.dice3Value = Math.floor(Math.random() * 6) + 1;
-        if (this.hasRelic('destiny_yarn') && this.dice3Value === 1) {
-            this.dice3Value = 3;
-        }
-
-        const dice3Text = this.add.text(centerX, diceY - 20, DICE_EMOJIS[0], {
-            fontSize: '112px',
-            color: '#000000'
-        }).setOrigin(0.5).setDepth(20).setScale(0);
-
-        this.tweens.add({
-            targets: dice3Text,
-            scale: 1,
-            angle: 360,
-            duration: 800,
-            ease: 'Back.easeOut',
-            onUpdate: () => {
-                dice3Text.setText(DICE_EMOJIS[Math.floor(Math.random() * 6)]);
-            },
-            onComplete: () => {
-                dice3Text.setAngle(0);
-                dice3Text.setText(DICE_EMOJIS[this.dice3Value - 1]);
-                this.time.delayedCall(500, () => {
-                    this.calculateRoundResult(initialSum, operation, this.dice3Value, dice3Text);
-                });
-            }
+        this.animateDie(2, this.dice3Value, 0, () => {
+            this.time.delayedCall(250, () => this.calculateRoundResult(initialSum, operation, this.dice3Value, isReroll));
         });
     }
 
-    calculateRoundResult(initialSum: number, operation: 'add' | 'subtract', dice3Value: number, dice3Text: Phaser.GameObjects.Text) {
-        const centerX = this.cameras.main.width / 2;
+    showEquation(ctx: RoundContext, pop = true) {
+        const isWin = ctx.finalSum >= 6 && ctx.finalSum <= 12;
+        this.resultText.setText(`= ${ctx.finalSum} ${isWin ? '✔' : '✘'}`).setColor(isWin ? POSITIVE : NEGATIVE);
+        if (pop) {
+            this.resultText.setScale(0.4);
+            this.tweens.add({ targets: this.resultText, scale: 1, duration: 300, ease: 'Back.easeOut' });
+        }
+        // keep 3rd die in sync with effects that change it (Gatinho Sortudo)
+        this.dice[2].die.setTexture(dieKey('pink', Phaser.Math.Clamp(ctx.dice3Value, 1, 6)));
+    }
+
+    calculateRoundResult(initialSum: number, operation: 'add' | 'subtract', dice3Value: number, isReroll = false) {
         const finalSum = operation === 'add' ? initialSum + dice3Value : initialSum - dice3Value;
-        const operator = operation === 'add' ? '+' : '-';
+        this.initialRoundContext = {
+            initialSum, operation, dice3Value, finalSum,
+            pointsMultiplier: 1, flatPoints: 0, specialCondition: 'NONE',
+        };
         const isWin = finalSum >= 6 && finalSum <= 12;
+        this.showEquation(this.initialRoundContext);
+        if (isWin) burst(this, this.cameras.main.width / 2, TRAY_Y + 72, { count: 14, tint: [0xA5D6A7, 0xFFFFFF, 0xFFF59D] });
+        else this.cameras.main.shake(180, 0.006);
 
-        const resultEquationText = this.add.text(centerX, 480,
-            `${this.dice1Value} + ${this.dice2Value} ${operator} ${dice3Value} = ${finalSum}`,
-            { fontSize: '36px', color: isWin ? '#34d399' : '#f87171', fontStyle: 'bold' }
-        ).setOrigin(0.5);
-
-        this.time.delayedCall(1500, () => {
-            resultEquationText.destroy();
-            dice3Text.destroy();
-
-            this.initialRoundContext = {
-                initialSum, operation, dice3Value, finalSum,
-                pointsMultiplier: 1, flatPoints: 0, specialCondition: 'NONE'
-            };
-
-            const deck: Card[] = this.registry.get('playerDeck');
-            const handSize = this.hasRelic('extra_hand') ? 6 : 5;
-            this.currentHand = deck.length > 0 ? Phaser.Utils.Array.Shuffle([...deck]).slice(0, handSize) : [];
-            this.currentRoundContext = JSON.parse(JSON.stringify(this.initialRoundContext));
-            this.presentCardChoice();
-        }, [], this);
+        this.time.delayedCall(700, () => {
+            if (isReroll) {
+                // Keep the hand and the cards already played (Jubileu re-roll)
+                this.currentRoundContext = this.calculateFinalContext(this.playedCardsThisRound, this.initialRoundContext);
+            } else {
+                const deck: Card[] = this.registry.get('playerDeck');
+                const handSize = this.hasRelic('extra_hand') ? 6 : 5;
+                this.currentHand = deck.length > 0 ? Phaser.Utils.Array.Shuffle([...deck]).slice(0, handSize) : [];
+                this.currentRoundContext = JSON.parse(JSON.stringify(this.initialRoundContext));
+            }
+            this.busy = false;
+            this.showEquation(this.currentRoundContext, false);
+            this.showTeamStrip(false);
+            this.presentCardChoice(true);
+        });
     }
 
     formatPoints(points: number): { text: string, color: string } {
-        if (points === 0) {
-            return { text: `±0 Pontos`, color: '#9ca3af' };
-        }
-        const sign = points > 0 ? '+' : '';
-        const color = points > 0 ? '#34d399' : '#f87171';
-        return { text: `${sign}${points} Pontos`, color };
+        if (points === 0) return { text: `±0`, color: NEUTRAL };
+        return { text: `${points > 0 ? '+' : ''}${points}`, color: points > 0 ? POSITIVE : NEGATIVE };
     }
 
-    getPointsForOutcome(context: RoundContext): number {
+    /** commit=false is used for previews: it must not consume one-time effects. */
+    getPointsForOutcome(context: RoundContext, commit = false): number {
         const { finalSum, pointsMultiplier, flatPoints, specialCondition, initialSum } = context;
         const phaseCondition = this.registry.get('currentCondition') as PhaseCondition;
 
@@ -1163,7 +715,7 @@ class MainGameScene extends Phaser.Scene {
         if (pointsChange < 0) {
             if (this.hasRelic('comfy_box') && !this.registry.get('cartonBoxUsedThisPhase')) {
                 pointsChange = 0;
-                this.registry.set('cartonBoxUsedThisPhase', true);
+                if (commit) this.registry.set('cartonBoxUsedThisPhase', true);
             }
             if (specialCondition === 'SHIELD') pointsChange = 0;
             if (specialCondition === 'CUSHION') pointsChange = Math.floor(pointsChange / 2);
@@ -1265,204 +817,170 @@ class MainGameScene extends Phaser.Scene {
         return newContext;
     }
 
-    presentCardChoice() {
-        if (this.isModalOpen) return;
-        this.cardUiGroup.clear(true, true);
-        this.children.list.filter(c => c.getData('isCardUI')).forEach(c => c.destroy());
-        this.dice1Text.setVisible(false);
-        this.dice2Text.setVisible(false);
+    // ------------------------------------------------------------ card phase
 
-        const centerX = this.cameras.main.width / 2;
-
-        const { operation, finalSum } = this.currentRoundContext;
-        const operator = operation === 'add' ? '+' : '-';
-        const isWin = finalSum >= 6 && finalSum <= 12;
-
-        this.add.text(centerX, 180,
-            `${this.dice1Value} + ${this.dice2Value} ${operator} ${this.currentRoundContext.dice3Value} = ${finalSum}`,
-            { fontSize: '32px', color: isWin ? '#34d399' : '#f87171', fontStyle: 'bold' }
-        ).setOrigin(0.5).setData('isCardUI', true);
-
-        if (this.currentHand.length === 0) {
-            this.add.text(centerX, 220, 'Sem mais cartas para jogar.', { fontSize: '20px', color: '#9ca3af' }).setOrigin(0.5).setData('isCardUI', true);
-        } else {
-            this.add.text(centerX, 220, 'Escolha uma carta para jogar.', { fontSize: '20px', color: '#e0e7ff' }).setOrigin(0.5).setData('isCardUI', true);
+    /** Text shown on a hand card: simulated outcome if that card is played now. */
+    previewForCard(card: Card): { text: string, color: string } {
+        const currentTotalScore = this.registry.get('totalScore');
+        switch (card.id) {
+            case 'jubileu': return { text: '🎲 Rolar', color: '#C77700' };
+            case 'sakura': return { text: `+${Math.floor(currentTotalScore * 0.1)} total`, color: POSITIVE };
+            case 'gatinho_supremo': return { text: `+${currentTotalScore} total`, color: POSITIVE };
+            case 'rei_gatinho': return { text: 'VITÓRIA!', color: '#C77700' };
+            case 'zuko': {
+                const sim = this.calculateFinalContext([...this.playedCardsThisRound, card], this.initialRoundContext);
+                if (sim.finalSum === 6 || sim.finalSum === 12) return { text: '+1 🎲', color: '#5E35B1' };
+                break;
+            }
         }
+        const sim = this.calculateFinalContext([...this.playedCardsThisRound, card], this.initialRoundContext);
+        return this.formatPoints(this.getPointsForOutcome(sim));
+    }
 
-        const cardWidth = 110;
-        const cardHeight = 160;
-        const cardsPerRow = 3;
-        const cardSpacing = 10;
-        const totalRowWidth = cardsPerRow * cardWidth + (cardsPerRow - 1) * cardSpacing;
-        const startX = centerX - totalRowWidth / 2;
-        const startY = 260;
+    presentCardChoice(deal = false) {
+        if (this.isModalOpen) return;
+        const { width, height } = this.cameras.main;
+        const cx = width / 2;
+        this.handLayer.removeAll(true);
 
-        this.currentHand.forEach((card, index) => {
-            if (this.isModalOpen) return;
-            const row = Math.floor(index / cardsPerRow);
-            const col = index % cardsPerRow;
-            const cardX = startX + col * (cardWidth + cardSpacing);
-            const cardY = startY + row * (cardHeight + cardSpacing);
+        this.hintText.setText(this.currentHand.length === 0 ? 'Sem cartas para jogar.' : 'Toque numa carta para jogá-la');
 
-            const cardContainer = this.add.container(cardX, cardY);
-            this.cardUiGroup.add(cardContainer);
+        const n = this.currentHand.length;
+        const cardW = 92;
+        const cardH = Math.round(cardW * CARD_RATIO);
+        const area = width - 24;
+        const step = n > 1 ? Math.min(cardW + 8, (area - cardW) / (n - 1)) : 0;
+        const startX = cx - (step * (n - 1)) / 2;
+        const baseY = 512;
 
-            const cardBg = this.add.graphics();
-            cardBg.fillStyle(0x374151, 1);
-            cardBg.fillRoundedRect(0, 0, cardWidth, cardHeight, 10);
-            cardBg.lineStyle(2, 0x4f46e5, 1);
-            cardBg.strokeRoundedRect(0, 0, cardWidth, cardHeight, 10);
+        this.currentHand.forEach((card, i) => {
+            const x = startX + i * step;
+            const angle = (i - (n - 1) / 2) * 4;
+            const y = baseY + Math.abs(i - (n - 1) / 2) * 5;
+            const holder = this.add.container(x, y);
+            const view = cardView(this, card, cardW, { glow: true });
+            const preview = this.previewForCard(card);
+            const tag = this.add.container(0, cardH / 2 + 8);
+            tag.add(panel(this, 0, 0, Math.min(step + 6, 84), 24, { radius: 12, fill: '#FFFFFF', stroke: preview.color, strokeWidth: 2 }));
+            tag.add(txt(this, 0, 0, preview.text, 13, preview.color));
+            holder.add([view, tag]);
+            holder.setAngle(angle).setSize(cardW, cardH).setInteractive({ useHandCursor: true });
 
-            // TODO: IA - Substituir este emojiText por uma imagem da carta quando a arte estiver disponível.
-            // A imagem deve ser adicionada ao cardContainer e centralizada.
-            let cardContent;
-            const nameText = this.add.text(cardWidth / 2, 12, card.name, { fontSize: '12px', color: '#ffffff', align: 'center', wordWrap: { width: cardWidth - 10 } }).setOrigin(0.5);
-            if (card.image && this.textures.exists(card.id)) {
-                cardContent = this.add.image(cardWidth / 2, cardHeight / 2, card.id)
-                cardContent.setDisplaySize(cardWidth * 0.9, cardWidth * 0.9)
-            } else {
-                cardContent = this.add.text(cardWidth / 2, cardHeight / 2, card.emoji, { fontSize: '48px' }).setOrigin(0.5);
-            }
-
-            // --- SIMULATION LOGIC START ---
-            let specialText: { text: string, color: string } | null = null;
-            const currentTotalScore = this.registry.get('totalScore');
-
-            if (card.id === 'jubileu') {
-                specialText = { text: 'Rolar 3º Dado', color: '#fcd34d' };
-            } else if (card.id === 'sakura') {
-                const sakuraPoints = Math.floor(currentTotalScore * 0.1);
-                specialText = { text: `+${sakuraPoints} Total`, color: this.formatPoints(sakuraPoints).color };
-            } else if (card.id === 'gatinho_supremo') {
-                const supremoPoints = currentTotalScore;
-                specialText = { text: `+${supremoPoints} Total`, color: this.formatPoints(supremoPoints).color };
-            } else if (card.id === 'rei_gatinho') {
-                const reiPoints = this.registry.get('stageGoal') - currentTotalScore;
-                specialText = { text: `VITÓRIA!`, color: '#fcd34d' };
-                if (reiPoints > 0) specialText.text = `+${reiPoints} & Vitória`;
-            } else if (card.id === 'zuko') {
-                const simContext = this.calculateFinalContext([...this.playedCardsThisRound, card], this.initialRoundContext);
-                if (simContext.finalSum === 6 || simContext.finalSum === 12) {
-                    specialText = { text: '+1 Lançamento', color: '#818cf8' };
-                }
-            }
-
-
-            let pointsTextDisplay: Phaser.GameObjects.Text;
-            if (specialText) {
-                pointsTextDisplay = this.add.text(cardWidth / 2, cardHeight - 15, specialText.text, { fontSize: '12px', color: specialText.color, fontStyle: 'bold', align: 'center' }).setOrigin(0.5);
-            } else {
-                const simPlayedCards = [...this.playedCardsThisRound, card];
-                const simContext = this.calculateFinalContext(simPlayedCards, this.initialRoundContext);
-                const potentialPoints = this.getPointsForOutcome(simContext);
-                const formatted = this.formatPoints(potentialPoints);
-                pointsTextDisplay = this.add.text(cardWidth / 2, cardHeight - 15, formatted.text, { fontSize: '12px', color: formatted.color, fontStyle: 'bold', align: 'center' }).setOrigin(0.5);
-            }
-            // --- SIMULATION LOGIC END ---
-
-            cardContainer.add([cardBg, nameText, cardContent, pointsTextDisplay]);
-            cardContainer.setSize(cardWidth, cardHeight).setInteractive({ useHandCursor: true });
-
-            cardContainer.on('pointerover', () => {
-                this.showCardTooltip(cardX + cardWidth / 2, cardY - 20, card);
-                cardBg.lineStyle(3, 0x818cf8, 1).strokeRoundedRect(0, 0, cardWidth, cardHeight, 10);
+            holder.on('pointerover', () => {
+                if (this.isModalOpen) return;
+                this.handLayer.bringToTop(holder);
+                this.tweens.add({ targets: holder, y: y - 18, angle: 0, scale: 1.08, duration: 140, ease: 'Back.easeOut' });
             });
-            cardContainer.on('pointerout', () => {
-                this.hideCardTooltip();
-                cardBg.lineStyle(2, 0x4f46e5, 1).strokeRoundedRect(0, 0, cardWidth, cardHeight, 10);
+            holder.on('pointerout', () => {
+                this.tweens.add({ targets: holder, y, angle, scale: 1, duration: 140 });
+                this.currentHand.forEach((_, j) => this.handLayer.bringToTop(this.handLayer.list[j] as any));
+            });
+            holder.on('pointerdown', () => {
+                if (this.isModalOpen || this.busy) return;
+                SoundManager.play('card');
+                this.showPlayConfirmationModal(card, preview.text, preview.color);
             });
 
-            cardContainer.on('pointerdown', () => {
-                this.hideCardTooltip();
-                this.showPlayConfirmationModal(card, pointsTextDisplay.text, pointsTextDisplay.style.color as string);
-            });
+            if (deal) {
+                holder.setPosition(cx, height + 100).setAngle(0);
+                this.tweens.add({ targets: holder, x, y, angle, duration: 380, delay: i * 70, ease: 'Back.easeOut', onStart: () => SoundManager.play('card') });
+            }
+            this.handLayer.add(holder);
         });
 
-        const finishButtonY = 620;
-        const finishButton = this.add.text(centerX, finishButtonY, 'Finalizar Turno', { fontSize: '28px', color: '#ffffff', backgroundColor: '#6b7280', padding: { x: 20, y: 10 }, fontStyle: 'bold' }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-        this.cardUiGroup.add(finishButton);
-
-        const currentPoints = this.getPointsForOutcome(this.currentRoundContext);
-        const finishFormatted = this.formatPoints(currentPoints);
-        const finishPointsText = this.add.text(centerX, finishButtonY + 45, finishFormatted.text, { fontSize: '18px', color: finishFormatted.color, fontStyle: 'bold' }).setOrigin(0.5);
-        this.cardUiGroup.add(finishPointsText);
-
-        finishButton.on('pointerdown', () => {
-            if (this.isModalOpen) return;
-            SoundManager.play('click');
-            this.cardUiGroup.clear(true, true);
-            this.children.list.filter(c => c.getData('isCardUI')).forEach(c => c.destroy());
+        const points = this.getPointsForOutcome(this.currentRoundContext);
+        const f = this.formatPoints(points);
+        const finish = button(this, cx, height - 42, `Finalizar  ${f.text}`, () => {
+            if (this.isModalOpen || this.busy) return;
+            this.busy = true;
+            this.handLayer.removeAll(true);
+            this.hintText.setText('');
             this.handleRollResult();
+        }, { w: 250, h: 56, style: points > 0 ? 'green' : points < 0 ? 'red' : 'gray', fontSize: 22 });
+        this.handLayer.add(finish);
+        if (deal) {
+            finish.setAlpha(0);
+            this.tweens.add({ targets: finish, alpha: 1, duration: 300, delay: n * 70 + 200 });
+        }
+
+        // Cards already played this round
+        this.playedRow.removeAll(true);
+        const pw = 28;
+        this.playedCardsThisRound.forEach((card, i) => {
+            const v = cardView(this, card, pw, { shadow: false });
+            v.setPosition(-150 + pw / 2 + i * (pw - 6), 0).setAngle(-4 + i * 2);
+            this.playedRow.add(v);
         });
     }
 
     applyCardAndContinue(card: Card) {
         if (this.isModalOpen) return;
-        SoundManager.play('click');
+        SoundManager.play('activate');
         // Handle instant effects that don't fit the recalculation model
         switch (card.id) {
             case 'sakura': this.registry.set('totalScore', Math.floor(this.registry.get('totalScore') * 1.1)); break;
             case 'gatinho_supremo': this.registry.set('totalScore', this.registry.get('totalScore') * 2); break;
-            case 'rei_gatinho': this.registry.set('totalScore', this.registry.get('stageGoal')); break;
-            case 'zuko':
+            case 'rei_gatinho': this.registry.set('totalScore', Math.max(this.registry.get('totalScore'), this.registry.get('stageGoal'))); break;
+            case 'zuko': {
                 const tempContext = this.calculateFinalContext([...this.playedCardsThisRound, card], this.initialRoundContext);
                 if (tempContext.finalSum === 6 || tempContext.finalSum === 12) {
                     this.registry.set('totalRollsLeft', this.registry.get('totalRollsLeft') + 1);
                 }
                 break;
+            }
             case 'gatinho_escudo':
                 this.registry.set('totalRollsLeft', this.registry.get('totalRollsLeft') + 1);
-                break; case 'jubileu':
-                this.cardUiGroup.clear(true, true);
-                this.children.list.filter(c => c.getData('isCardUI')).forEach(c => c.destroy());
-                // Reroll logic - keep dice1 and dice2 visible
-                this.dice1Text.setVisible(true);
-                this.dice2Text.setVisible(true);
-                this.rollThirdDice(this.initialRoundContext.initialSum, this.initialRoundContext.operation, true);
-                return;
+                break;
         }
 
-        const isMochiCard = card.name.toLowerCase().includes('mochi');
         let consumeCard = true;
-        if (this.hasRelic('infinite_mochi_bowl') && isMochiCard && !this.firstMochiPlayedThisTurn) {
+        if (this.hasRelic('infinite_mochi_bowl') && isMochi(card) && !this.firstMochiPlayedThisTurn) {
             this.firstMochiPlayedThisTurn = true;
             consumeCard = false;
         }
-
         if (consumeCard) {
-            let deck: Card[] = this.registry.get('playerDeck');
-            const cardIndexInDeck = deck.findIndex(c => c.id === card.id);
-            if (cardIndexInDeck > -1) {
-                deck.splice(cardIndexInDeck, 1);
+            const deck: Card[] = this.registry.get('playerDeck');
+            const idx = deck.findIndex(c => c.id === card.id);
+            if (idx > -1) {
+                deck.splice(idx, 1);
                 this.registry.set('playerDeck', deck);
             }
         }
+        const handIdx = this.currentHand.findIndex(c => c.id === card.id);
+        if (handIdx > -1) this.currentHand.splice(handIdx, 1);
+        this.playedCardsThisRound.push(card);
 
-        // Remove card from current hand
-        const cardIndexInHand = this.currentHand.findIndex(c => c.id === card.id);
-        if (cardIndexInHand > -1) {
-            this.currentHand.splice(cardIndexInHand, 1);
+        // Fly the card onto the table
+        const { width, height } = this.cameras.main;
+        const flyer = cardView(this, card, 92, { glow: true }).setPosition(width / 2, height / 2).setDepth(950);
+        this.tweens.add({
+            targets: flyer, x: width / 2 - 150 + 14 + (this.playedCardsThisRound.length - 1) * 22, y: TRAY_Y - 108, scale: 0.3, duration: 380, ease: 'Cubic.easeIn',
+            onComplete: () => { burst(this, flyer.x, flyer.y, { count: 10 }); flyer.destroy(); },
+        });
+
+        this.displayedScore = this.registry.get('totalScore');
+        this.updateUI();
+
+        if (card.id === 'jubileu') {
+            this.handLayer.removeAll(true);
+            this.hintText.setText('');
+            this.rollThirdDice(this.initialRoundContext.initialSum, this.initialRoundContext.operation, true);
+            return;
         }
 
-        this.playedCardsThisRound.push(card);
         this.currentRoundContext = this.calculateFinalContext(this.playedCardsThisRound, this.initialRoundContext);
-
-        // After applying effect, re-render card choices
+        this.showEquation(this.currentRoundContext);
         this.presentCardChoice();
     }
 
     handleRollResult() {
         this.showCardActivations(() => {
             const oldScore = this.registry.get('totalScore');
-            let pointsChange = this.getPointsForOutcome(this.currentRoundContext);
-
-            if (this.hasRelic('synergy_scratcher') && this.playedCardsThisRound.length >= 3) {
-                pointsChange += 50;
-            }
+            let pointsChange = this.getPointsForOutcome(this.currentRoundContext, true);
+            if (this.hasRelic('synergy_scratcher') && this.playedCardsThisRound.length >= 3) pointsChange += 50;
 
             const newScore = Math.max(0, oldScore + pointsChange);
             this.registry.set('totalScore', newScore);
-
             this.animateScoreChange(pointsChange, oldScore, newScore, () => {
                 this.updateUI();
                 this.checkGameState();
@@ -1473,88 +991,72 @@ class MainGameScene extends Phaser.Scene {
     showCardActivations(onComplete: () => void) {
         const activeCards: { card: Card, text: string }[] = [];
         const context = this.currentRoundContext;
-
         this.playedCardsThisRound.forEach(card => {
             switch (card.id) {
                 case 'kiko': if (context.finalSum === 6 || context.finalSum === 12) activeCards.push({ card, text: 'Ganhos x2!' }); break;
                 case 'shin': if (context.initialSum === 7) activeCards.push({ card, text: '3º Dado Anulado!' }); break;
                 case 'zuko': if (context.finalSum === 6 || context.finalSum === 12) activeCards.push({ card, text: '+1 Lançamento!' }); break;
                 case 'gatinho_foguinho': if (context.finalSum === 6 || context.finalSum === 12) activeCards.push({ card, text: 'Foguinho Ativado!' }); break;
-                // Add more activation checks here
+                case 'gatinho_explosivo': if (context.finalSum === 7 || context.finalSum === 11) activeCards.push({ card, text: '+250 Pontos!' }); break;
+                case 'gatinho_eletrizante': if (context.finalSum === 8 || context.finalSum === 10) activeCards.push({ card, text: 'Ganhos +50%!' }); break;
             }
         });
+        if (activeCards.length === 0) { onComplete(); return; }
 
-        if (activeCards.length === 0) {
-            onComplete();
-            return;
-        }
-
-        let delay = 0;
+        const { width, height } = this.cameras.main;
         activeCards.forEach(({ card, text }, index) => {
-            this.time.delayedCall(delay, () => {
+            this.time.delayedCall(index * 750, () => {
                 SoundManager.play('activate');
-                const centerX = this.cameras.main.width / 2;
-                const centerY = this.cameras.main.height / 2;
-
-                const container = this.add.container(centerX, centerY).setAlpha(0);
-                const emoji = this.add.text(0, 0, card.emoji, { fontSize: '64px' }).setOrigin(0.5);
-                const label = this.add.text(0, 50, text, { fontSize: '24px', color: '#fcd34d', fontStyle: 'bold', backgroundColor: 'rgba(0,0,0,0.5)', padding: { x: 8, y: 4 } }).setOrigin(0.5);
-                container.add([emoji, label]);
-
+                const c = this.add.container(width / 2, height / 2 - 30).setDepth(960).setScale(0.3).setAlpha(0);
+                const rays = this.add.image(0, 0, 'fx_rays').setTint(RARITY[card.rarity].color).setScale(1.3).setAlpha(0.7);
+                this.tweens.add({ targets: rays, angle: 180, duration: 1200 });
+                const v = cardView(this, card, 130, { glow: true });
+                const label = txt(this, 0, 110, text, 24, '#C77700', { stroke: '#FFFFFF', strokeThickness: 7 });
+                c.add([rays, v, label]);
+                burst(this, width / 2, height / 2 - 30, { count: 20 });
                 this.tweens.add({
-                    targets: container,
-                    alpha: 1,
-                    scale: { from: 0.5, to: 1.1 },
-                    yoyo: true,
-                    duration: 400,
-                    ease: 'Cubic.easeInOut',
-                    onComplete: () => {
-                        container.destroy();
-                        if (index === activeCards.length - 1) {
-                            this.time.delayedCall(200, onComplete);
-                        }
-                    }
+                    targets: c, alpha: 1, scale: 1, duration: 260, ease: 'Back.easeOut',
+                    onComplete: () => this.tweens.add({
+                        targets: c, alpha: 0, scale: 0.6, delay: 380, duration: 180,
+                        onComplete: () => {
+                            c.destroy();
+                            if (index === activeCards.length - 1) this.time.delayedCall(120, onComplete);
+                        },
+                    }),
                 });
             });
-            delay += 600;
         });
     }
 
     animateScoreChange(pointsChange: number, oldScore: number, newScore: number, onComplete: () => void) {
+        const cx = this.cameras.main.width / 2;
+        const target = this.scoreChip;
         if (pointsChange !== 0) {
             SoundManager.play(pointsChange > 0 ? 'win' : 'lose');
-            const { text, color } = this.formatPoints(pointsChange);
-            const scoreChangeText = this.add.text(this.totalScoreText.x, this.totalScoreText.y, text.replace(' Pontos', ''), {
-                fontSize: '24px',
-                color,
-                fontStyle: 'bold',
-            });
-
-            this.tweens.add({
-                targets: scoreChangeText,
-                y: scoreChangeText.y - 50,
-                alpha: 0,
-                duration: 1500,
-                ease: 'Power1',
-                onComplete: () => scoreChangeText.destroy()
-            });
-        }
-
-        // Animate the total score text counting up/down
-        this.tweens.add({
-            targets: { score: oldScore },
-            score: newScore,
-            duration: 500,
-            ease: 'Power1',
-            onUpdate: (tween) => {
-                this.totalScoreText.setText(Math.floor((tween.targets[0] as any).score).toString());
-                this.updateProgressBar(); // Update progress bar smoothly
-            },
-            onComplete: () => {
-                this.totalScoreText.setText(newScore.toString());
-                this.updateProgressBar();
-                onComplete();
+            const f = this.formatPoints(pointsChange);
+            floatText(this, cx, TRAY_Y + 20, f.text, f.color, 44);
+            if (pointsChange > 0) {
+                // coins flying to the score chip
+                const n = Phaser.Math.Clamp(Math.round(pointsChange / 20), 3, 12);
+                for (let i = 0; i < n; i++) {
+                    const coin = this.add.image(cx + Phaser.Math.Between(-60, 60), TRAY_Y + Phaser.Math.Between(-20, 40), 'fx_coin').setScale(0.5).setDepth(955);
+                    this.tweens.add({
+                        targets: coin, x: target.x - 30, y: target.y, scale: 0.3, duration: 500, delay: 250 + i * 50, ease: 'Cubic.easeIn',
+                        onComplete: () => {
+                            coin.destroy();
+                            this.tweens.add({ targets: target, scale: 1.12, duration: 60, yoyo: true });
+                        },
+                    });
+                }
+            } else {
+                this.cameras.main.shake(250, 0.01);
+                this.tweens.add({ targets: target, x: target.x + 6, duration: 50, yoyo: true, repeat: 3 });
             }
+        }
+        this.tweens.addCounter({
+            from: oldScore, to: newScore, duration: 900, delay: pointsChange > 0 ? 300 : 0, ease: 'Cubic.easeOut',
+            onUpdate: tw => { this.displayedScore = tw.getValue() ?? newScore; this.scoreText.setText(Math.floor(this.displayedScore).toLocaleString('pt-BR')); this.updateProgressBar(); },
+            onComplete: () => { this.displayedScore = newScore; this.time.delayedCall(250, onComplete); },
         });
     }
 
@@ -1563,860 +1065,436 @@ class MainGameScene extends Phaser.Scene {
         const goal = this.registry.get('stageGoal');
         const totalRollsLeft = this.registry.get('totalRollsLeft');
         const phase = this.registry.get('currentPhase');
-        const centerX = this.cameras.main.width / 2;
-        const centerY = this.cameras.main.height / 2;
 
         if (totalScore >= goal) {
-            if (phase === 35) {
-                this.isRolling = true;
-                this.cameras.main.flash(500, 255, 215, 0); // Gold flash
-                this.add.text(centerX, centerY, 'VITÓRIA!', { fontSize: '64px', color: '#fcd34d', fontStyle: 'bold' }).setOrigin(0.5);
-                this.time.delayedCall(2500, () => this.scene.start('GameWonScene'));
+            this.busy = true;
+            SoundManager.play('fanfare');
+            confetti(this);
+            if (phase === FINAL_PHASE) {
+                this.cameras.main.flash(500, 255, 215, 0);
+                banner(this, 'VITÓRIA!', '#F7B733', 'Você chegou a 10.000 pontos!');
+                this.time.delayedCall(2800, () => goTo(this, 'GameWonScene'));
                 return;
             }
-
-            this.isRolling = true; // Block further actions
-            this.cameras.main.flash(500, 50, 200, 50);
-            this.add.text(centerX, centerY, 'META ATINGIDA!', { fontSize: '48px', color: '#34d399', fontStyle: 'bold' }).setOrigin(0.5);
-
-            this.time.delayedCall(2500, () => this.scene.start('ShopScene'));
-        } else if (totalRollsLeft <= 0) { // Game over if no rolls left and goal not met
+            this.cameras.main.flash(400, 255, 255, 220);
+            banner(this, 'META ATINGIDA!', '#2E9E6B', 'Hora de ir às compras 🛍️');
+            this.time.delayedCall(2600, () => goTo(this, 'ShopScene'));
+        } else if (totalRollsLeft <= 0) {
+            this.busy = true;
             if (this.hasRelic('seven_lives_collar') && !this.registry.get('sevenLivesUsed')) {
                 this.registry.set('sevenLivesUsed', true);
-                const currentScore = this.registry.get('totalScore');
-                this.registry.set('totalScore', Math.floor(currentScore / 2));
+                this.registry.set('totalScore', Math.floor(totalScore / 2));
                 this.registry.set('totalRollsLeft', STARTING_ROLLS);
-
-                this.isRolling = true;
                 this.cameras.main.flash(500, 255, 255, 255);
-                this.add.text(centerX, centerY, 'SEGUNDA CHANCE! ❤️', { fontSize: '48px', color: '#f87171', fontStyle: 'bold' }).setOrigin(0.5);
-                this.time.delayedCall(2500, () => {
-                    this.scene.start('PhaseIntroScene');
-                });
+                burst(this, this.cameras.main.width / 2, this.cameras.main.height / 2, { texture: 'fx_heart', count: 24, tint: [0xF06292, 0xF8BBD0], scale: [0.8, 0], lifespan: 1200 });
+                banner(this, 'SEGUNDA CHANCE!', '#E0475B', 'A Coleira de Sete Vidas te salvou ❤️');
+                this.time.delayedCall(2600, () => goTo(this, 'PhaseIntroScene'));
                 return;
             }
-
-            this.isRolling = true; // Block further actions
-            this.cameras.main.flash(500, 200, 50, 50);
-            this.add.text(centerX, centerY, 'FALHOU!', { fontSize: '48px', color: '#f87171', fontStyle: 'bold' }).setOrigin(0.5);
-
-            this.time.delayedCall(2000, () => this.scene.start('GameOverScene'));
+            this.cameras.main.shake(400, 0.012);
+            banner(this, 'FALHOU!', '#E0475B', 'Seus lançamentos acabaram');
+            this.time.delayedCall(2300, () => goTo(this, 'GameOverScene'));
         } else {
-            this.isRolling = false;
+            this.busy = false;
             this.startNewRoll();
         }
     }
 
+    // ------------------------------------------------------------ modals
+
+    openModal(w: number, h: number, title: string, accent: number) {
+        this.openModals++;
+        return modal(this, w, h, title, accent, () => { this.openModals--; });
+    }
+
     openDeckViewer() {
-        if (this.isModalOpen) return;
         SoundManager.play('click');
-        this.isModalOpen = true;
-        this.deckViewerGroup.clear(true, true);
+        const deck: Card[] = this.registry.get('playerDeck') || [];
+        const relics: Relic[] = this.registry.get('playerRelics') || [];
+        const m = this.openModal(350, 560, `Seu Baralho (${deck.length})`, 0xF06292);
 
-        const { width, height } = this.cameras.main;
-        const blocker = this.add.graphics().fillStyle(0x000000, 0.7).fillRect(0, 0, width, height).setDepth(10);
-        blocker.setInteractive(new Phaser.Geom.Rectangle(0, 0, width, height), Phaser.Geom.Rectangle.Contains); // Block clicks
-
-        const modalBg = this.add.graphics().fillStyle(0x1f2937, 0.95).fillRoundedRect(20, 50, width - 40, height - 100, 15).setDepth(11);
-        modalBg.lineStyle(2, 0x4f46e5).strokeRoundedRect(20, 50, width - 40, height - 100, 15);
-
-        const title = this.add.text(width / 2, 80, 'Seu Baralho', { fontSize: '32px', color: '#fff', fontStyle: 'bold' }).setOrigin(0.5).setDepth(12);
-
-        const closeButton = this.add.text(width / 2, height - 80, 'Fechar', { fontSize: '24px', color: '#fff', backgroundColor: '#dc2626', padding: { x: 20, y: 10 } }).setOrigin(0.5).setInteractive({ useHandCursor: true }).setDepth(12);
-        closeButton.on('pointerdown', () => this.closeDeckViewer());
-
-        this.deckViewerGroup.addMultiple([blocker, modalBg, title, closeButton]);
-
-        const deck: Card[] = this.registry.get('playerDeck');
-        const cardWidth = 75;
-        const cardHeight = 105;
-        const columns = 4;
-        const cardSpacing = 10;
-        const startX = width / 2 - (columns * (cardWidth + cardSpacing) - cardSpacing) / 2;
-        let currentY = 130;
-
-        // --- Cards Section ---
-        const cardsTitle = this.add.text(width / 2, currentY - 20, 'Gatinhos', { fontSize: '20px', color: COLORS.popPink, fontStyle: 'bold' }).setOrigin(0.5).setDepth(12);
-        this.deckViewerGroup.add(cardsTitle);
-
-        deck.forEach((card, index) => {
-            const row = Math.floor(index / columns);
-            const col = index % columns;
-            const cardX = startX + col * (cardWidth + cardSpacing);
-            const cardY = currentY + row * (cardHeight + cardSpacing);
-
-            const container = this.add.container(cardX, cardY).setDepth(12);
-            const bg = this.add.graphics().fillStyle(0x374151).fillRoundedRect(0, 0, cardWidth, cardHeight, 8);
-            bg.lineStyle(2, COLORS.popPink, 0.5).strokeRoundedRect(0, 0, cardWidth, cardHeight, 8);
-
-            let cardContent;
-            if (card.image && this.textures.exists(card.id)) {
-                cardContent = this.add.image(cardWidth / 2, cardHeight / 2 - 10, card.id);
-                cardContent.setDisplaySize(cardWidth * 0.8, cardWidth * 0.8);
-            } else {
-                cardContent = this.add.text(cardWidth / 2, cardHeight / 2, card.emoji, { fontSize: '32px' }).setOrigin(0.5);
-            }
-            const nameText = this.add.text(cardWidth / 2, cardHeight - 15, card.name, { fontSize: '10px', color: '#fff', align: 'center', wordWrap: { width: cardWidth - 5 } }).setOrigin(0.5);
-            container.add([bg, cardContent, nameText]);
-            container.setSize(cardWidth, cardHeight).setInteractive({ useHandCursor: true });
-            container.on('pointerdown', () => this.showInfoModal(card));
-            this.deckViewerGroup.add(container);
+        const relicH = relics.length > 0 ? 80 : 0;
+        const areaW = 300, areaH = 410 - relicH;
+        let cols = 4, w = 0;
+        for (; cols <= 8; cols++) {
+            w = (areaW - (cols - 1) * 8) / cols;
+            const rows = Math.ceil(deck.length / cols);
+            if (rows * (w * CARD_RATIO + 8) <= areaH) break;
+        }
+        const h = w * CARD_RATIO;
+        const top = -235;
+        deck.forEach((card, i) => {
+            const col = i % cols, row = Math.floor(i / cols);
+            const v = cardView(this, card, w, { shadow: false });
+            v.setPosition(-areaW / 2 + w / 2 + col * (w + 8), top + h / 2 + row * (h + 8));
+            v.setInteractive({ useHandCursor: true });
+            v.on('pointerdown', () => this.showInfoModal(card));
+            v.setScale(0);
+            this.tweens.add({ targets: v, scale: 1, duration: 220, delay: 120 + i * 25, ease: 'Back.easeOut' });
+            m.box.add(v);
         });
+        if (deck.length === 0) m.box.add(txt(this, 0, -60, 'Seu baralho está vazio 😿', 18, INK_SOFT));
 
-        // Update currentY for Relics
-        const numRows = Math.ceil(deck.length / columns);
-        currentY += numRows * (cardHeight + cardSpacing) + 40;
-
-        // --- Relics Section ---
-        const relics: Relic[] = this.registry.get('playerRelics');
-        if (relics && relics.length > 0) {
-            const relicsTitle = this.add.text(width / 2, currentY - 20, 'Relíquias', { fontSize: '20px', color: COLORS.popPurple, fontStyle: 'bold' }).setOrigin(0.5).setDepth(12);
-            this.deckViewerGroup.add(relicsTitle);
-
-            const relicWidth = 60;
-            const relicHeight = 60;
-            const relicColumns = 5;
-            const relicSpacing = 10;
-            const rStartX = width / 2 - (relicColumns * (relicWidth + relicSpacing) - relicSpacing) / 2;
-
-            relics.forEach((relic, index) => {
-                const row = Math.floor(index / relicColumns);
-                const col = index % relicColumns;
-                const rX = rStartX + col * (relicWidth + relicSpacing);
-                const rY = currentY + row * (relicHeight + relicSpacing);
-
-                const rContainer = this.add.container(rX, rY).setDepth(12);
-                const rBg = this.add.graphics().fillStyle(0x374151).fillCircle(relicWidth / 2, relicHeight / 2, relicWidth / 2);
-                rBg.lineStyle(2, COLORS.popPurple, 0.5).strokeCircle(relicWidth / 2, relicHeight / 2, relicWidth / 2);
-
-                const rEmoji = this.add.text(relicWidth / 2, relicHeight / 2, relic.emoji, { fontSize: '32px' }).setOrigin(0.5);
-
-                rContainer.add([rBg, rEmoji]);
-                rContainer.setSize(relicWidth, relicHeight).setInteractive({ useHandCursor: true });
-                rContainer.on('pointerdown', () => this.showInfoModal(relic));
-
-                // Tooltip simple indication
-                rContainer.on('pointerover', () => rEmoji.setScale(1.2));
-                rContainer.on('pointerout', () => rEmoji.setScale(1));
-
-                this.deckViewerGroup.add(rContainer);
+        if (relics.length > 0) {
+            const ry = 175 - relicH / 2 + 10;
+            m.box.add(txt(this, 0, ry - 28, 'Relíquias', 16, '#8E24AA'));
+            relics.forEach((relic, i) => {
+                const x = (i - (relics.length - 1) / 2) * 40;
+                const c = this.add.container(x, ry + 6);
+                c.add(this.add.circle(0, 0, 17, 0xFFFFFF).setStrokeStyle(3, RARITY[relic.rarity].color));
+                c.add(this.add.text(0, 0, relic.emoji, { fontSize: '18px' }).setOrigin(0.5));
+                c.setSize(36, 36).setInteractive({ useHandCursor: true });
+                c.on('pointerdown', () => this.showInfoModal(relic));
+                m.box.add(c);
             });
         }
-
-        this.deckViewerGroup.setVisible(true);
+        m.box.add(button(this, 0, 240, 'Fechar', () => m.close(), { w: 160, h: 48, style: 'pink', fontSize: 20 }));
     }
 
-    closeDeckViewer() {
-        SoundManager.play('click');
-        this.isModalOpen = false;
-        this.deckViewerGroup.clear(true, true);
-        this.deckViewerGroup.setVisible(false);
-    }
-
-    // --- Modal Methods ---
-    closeModal() {
-        SoundManager.play('click');
-        this.modalGroup.clear(true, true);
-        this.modalGroup.setVisible(false);
-        this.isModalOpen = false;
+    itemDetails(box: Phaser.GameObjects.Container, item: Card | Relic, artY: number, descY: number) {
+        const rarity = RARITY[item.rarity];
+        const art = cardView(this, item, 160, { glow: true });
+        art.setPosition(0, artY);
+        this.tweens.add({ targets: art, y: artY - 6, duration: 1400, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        box.add(art);
+        box.add(panel(this, 0, descY - 46, 96, 22, { radius: 11, fill: Phaser.Display.Color.IntegerToColor(rarity.color).rgba }));
+        box.add(txt(this, 0, descY - 46, rarity.label.toUpperCase(), 11, '#FFFFFF', { stroke: '#00000040', strokeThickness: 3 }));
+        box.add(panel(this, 0, descY, 280, 64, { radius: 16, fill: '#FFF4E6', stroke: '#F1D9C2', strokeWidth: 2 }));
+        box.add(txt(this, 0, descY, item.description, 14, INK, { fontFamily: BODY_FONT, fontStyle: '800', wordWrap: { width: 260 } }));
     }
 
     showInfoModal(item: Card | Relic) {
-        this.isModalOpen = true;
-        this.modalGroup.clear(true, true).setDepth(20);
-
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-        const centerY = height / 2;
-
-        const blocker = this.add.graphics().fillStyle(0x000000, 0.8).fillRect(0, 0, width, height);
-        blocker.setInteractive(new Phaser.Geom.Rectangle(0, 0, width, height), Phaser.Geom.Rectangle.Contains);
-
-        const modalY = centerY - 50;
-        const modalWidth = 320;
-        const modalHeight = 460;
-
-        // Modal Shadow
-        const shadow = this.add.graphics().fillStyle(0x000000, 0.3).fillRoundedRect(centerX - modalWidth / 2 + 8, modalY - modalHeight / 2 + 8, modalWidth, modalHeight, 25);
-
-        // Modal Body
-        const modalBg = this.add.graphics().fillStyle(0xffffff, 1).fillRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, modalHeight, 25);
-        modalBg.lineStyle(6, COLORS.textBrown, 1).strokeRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, modalHeight, 25);
-
-        // Header
-        const headerH = 60;
-        const header = this.add.graphics().fillStyle(COLORS.pastelCream, 1).fillRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, headerH, { tl: 25, tr: 25, bl: 0, br: 0 });
-        header.lineStyle(2, 0xd1d5db, 1).moveTo(centerX - modalWidth / 2, modalY - modalHeight / 2 + headerH).lineTo(centerX + modalWidth / 2, modalY - modalHeight / 2 + headerH).strokePath();
-
-        const title = this.add.text(centerX, modalY - modalHeight / 2 + headerH / 2, item.name, {
-            fontFamily: 'Fredoka One',
-            fontSize: '22px',
-            color: COLORS.textBrown
-        }).setOrigin(0.5);
-
-        // Card Art Focus
-        let art;
-        const artSize = 240;
-        if ((item as Card).image && this.textures.exists(item.id)) {
-            art = this.add.image(centerX, modalY - 50, item.id).setDisplaySize(artSize, artSize);
-        } else {
-            art = this.add.text(centerX, modalY - 50, item.emoji, { fontSize: '120px' }).setOrigin(0.5);
-        }
-
-        // Description Section
-        const descBg = this.add.graphics().fillStyle(COLORS.creamBg, 0.5).fillRoundedRect(centerX - 140, modalY + 90, 280, 80, 15);
-        const desc = this.add.text(centerX, modalY + 130, item.description, {
-            fontFamily: 'Nunito',
-            fontSize: '16px',
-            color: COLORS.textBrown,
-            align: 'center',
-            wordWrap: { width: 250 }
-        }).setOrigin(0.5);
-
-        const closeBtn = this.add.container(centerX, modalY + 220);
-        const btnBg = this.add.graphics().fillStyle(COLORS.btnRed, 1).fillRoundedRect(-80, -20, 160, 40, 20);
-        const btnTxt = this.add.text(0, 0, 'Voltar', { fontFamily: 'Fredoka One', fontSize: '18px', color: '#fff' }).setOrigin(0.5);
-        closeBtn.add([btnBg, btnTxt]);
-        closeBtn.setSize(160, 40).setInteractive({ useHandCursor: true });
-        closeBtn.on('pointerdown', () => this.closeModal());
-
-        this.modalGroup.addMultiple([blocker, shadow, modalBg, header, title, art, descBg, desc, closeBtn]);
-        this.modalGroup.setVisible(true);
+        SoundManager.play('click');
+        const m = this.openModal(320, 470, item.name, RARITY[item.rarity].color);
+        this.itemDetails(m.box, item, -70, 132);
+        m.box.add(button(this, 0, 205, 'Voltar', () => m.close(), { w: 150, h: 48, style: 'pink', fontSize: 20 }));
     }
 
     showPlayConfirmationModal(card: Card, outcomeText: string, outcomeColor: string) {
-        if (this.isModalOpen) return;
-        this.isModalOpen = true;
-        this.modalGroup.clear(true, true).setDepth(20);
-
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-        const centerY = height / 2;
-
-        const blocker = this.add.graphics().fillStyle(COLORS.black, 0.8).fillRect(0, 0, width, height);
-        blocker.setInteractive(new Phaser.Geom.Rectangle(0, 0, width, height), Phaser.Geom.Rectangle.Contains);
-
-        const modalY = centerY - 50;
-        const modalWidth = 320;
-        const modalHeight = 480;
-
-        // Modal Shadow
-        const shadow = this.add.graphics().fillStyle(0x000000, 0.3).fillRoundedRect(centerX - modalWidth / 2 + 8, modalY - modalHeight / 2 + 8, modalWidth, modalHeight, 25);
-
-        // Modal Body
-        const modalBg = this.add.graphics().fillStyle(0xffffff, 1).fillRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, modalHeight, 25);
-        modalBg.lineStyle(6, COLORS.textBrown, 1).strokeRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, modalHeight, 25);
-
-        // Header
-        const headerH = 60;
-        const header = this.add.graphics().fillStyle(COLORS.pastelCream, 1).fillRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, headerH, { tl: 25, tr: 25, bl: 0, br: 0 });
-        header.lineStyle(2, 0xd1d5db, 1).moveTo(centerX - modalWidth / 2, modalY - modalHeight / 2 + headerH).lineTo(centerX + modalWidth / 2, modalY - modalHeight / 2 + headerH).strokePath();
-
-        const title = this.add.text(centerX, modalY - modalHeight / 2 + headerH / 2, card.name, {
-            fontFamily: 'Fredoka One',
-            fontSize: '22px',
-            color: COLORS.textBrown
-        }).setOrigin(0.5);
-
-        // Card Art Focus
-        let art;
-        const artSize = 240;
-        if (card.image && this.textures.exists(card.id)) {
-            art = this.add.image(centerX, modalY - 50, card.id).setDisplaySize(artSize, artSize);
-        } else {
-            art = this.add.text(centerX, modalY - 50, card.emoji, { fontSize: '120px' }).setOrigin(0.5);
-        }
-
-        // Info Section
-        const infoBg = this.add.graphics().fillStyle(COLORS.creamBg, 0.5).fillRoundedRect(centerX - 140, modalY + 90, 280, 100, 15);
-        const desc = this.add.text(centerX, modalY + 125, card.description, {
-            fontFamily: 'Nunito',
-            fontSize: '14px',
-            color: COLORS.textBrown,
-            align: 'center',
-            wordWrap: { width: 260 }
-        }).setOrigin(0.5);
-
-        const outcome = this.add.text(centerX, modalY + 165, `Resultado: ${outcomeText}`, {
-            fontFamily: 'Fredoka One',
-            fontSize: '16px',
-            color: outcomeColor
-        }).setOrigin(0.5);
-
-        // Buttons
-        const btnY = modalY + 230;
-        const confirmBtn = this.add.container(centerX - 75, btnY);
-        const cBg = this.add.graphics().fillStyle(0x16a34a, 1).fillRoundedRect(-65, -20, 130, 40, 20);
-        const cTxt = this.add.text(0, 0, 'Usar', { fontFamily: 'Fredoka One', fontSize: '18px', color: '#fff' }).setOrigin(0.5);
-        confirmBtn.add([cBg, cTxt]);
-        confirmBtn.setSize(130, 40).setInteractive({ useHandCursor: true });
-        confirmBtn.on('pointerdown', () => {
-            this.closeModal();
-            this.applyCardAndContinue(card);
-        });
-
-        const cancelBtn = this.add.container(centerX + 75, btnY);
-        const rBg = this.add.graphics().fillStyle(COLORS.btnRed, 1).fillRoundedRect(-65, -20, 130, 40, 20);
-        const rTxt = this.add.text(0, 0, 'Voltar', { fontFamily: 'Fredoka One', fontSize: '18px', color: '#fff' }).setOrigin(0.5);
-        cancelBtn.add([rBg, rTxt]);
-        cancelBtn.setSize(130, 40).setInteractive({ useHandCursor: true });
-        cancelBtn.on('pointerdown', () => this.closeModal());
-
-        this.modalGroup.addMultiple([blocker, shadow, modalBg, header, title, art, infoBg, desc, outcome, confirmBtn, cancelBtn]);
-        this.modalGroup.setVisible(true);
+        const m = this.openModal(320, 500, card.name, RARITY[card.rarity].color);
+        this.itemDetails(m.box, card, -90, 112);
+        m.box.add(txt(this, 0, 166, `Resultado: ${outcomeText}`, 18, outcomeColor));
+        m.box.add(button(this, -74, 218, 'Usar', () => { m.close(); this.time.delayedCall(160, () => this.applyCardAndContinue(card)); }, { w: 130, h: 48, style: 'green', fontSize: 20 }));
+        m.box.add(button(this, 74, 218, 'Voltar', () => m.close(), { w: 130, h: 48, style: 'pink', fontSize: 20 }));
     }
 }
 
-class ShopScene extends Phaser.Scene {
-    modalGroup!: Phaser.GameObjects.Group;
-    isModalOpen = false;
+// ============================================================ Shop
 
-    add!: Phaser.GameObjects.GameObjectFactory;
-    cameras!: Phaser.Cameras.Scene2D.CameraManager;
-    registry!: Phaser.Data.DataManager;
-    scene!: Phaser.Scenes.ScenePlugin;
-    time!: Phaser.Time.Clock;
-    textures!: Phaser.Textures.TextureManager;
+class ShopScene extends Phaser.Scene {
+    openModals = 0;
+    pointsText!: Phaser.GameObjects.Text;
+    coinIcon!: Phaser.GameObjects.Image;
 
     constructor() { super('ShopScene'); }
+    get isModalOpen() { return this.openModals > 0; }
+
+    discount(): number {
+        const relics: Relic[] = this.registry.get('playerRelics') || [];
+        return relics.some(r => r.id === 'bargain_amulet') ? 0.85 : 1;
+    }
 
     create() {
+        this.openModals = 0;
+        enterScene(this);
         const { width, height } = this.cameras.main;
-        const centerX = width / 2;
+        const cx = width / 2;
+        backdrop(this, 'fundo_loja', { dots: false, tint: [0xFFE082] });
+        this.add.rectangle(cx, height / 2, width, height, 0xFFFFFF, 0.3);
 
-        // Background with overlay
-        this.add.image(centerX, height / 2, 'fundo_loja').setDisplaySize(width, height);
-        this.add.graphics().fillStyle(0xffffff, 0.4).fillRect(0, 0, width, height);
+        // Title banner
+        const banner = this.add.container(cx, 52);
+        banner.add(panel(this, 0, 0, 290, 62, { radius: 22, fill: ['#8FD8FA', '#4FB3E8'], edge: '#2F86B8', edgeHeight: 6, stroke: '#FFFFFF', strokeWidth: 4, gloss: true, shadow: true }));
+        banner.add(txt(this, 0, -3, 'Loja de Gatinhos', 30, '#FFFFFF', { stroke: '#1F6690', strokeThickness: 6 }));
+        banner.setAngle(-2);
+        this.tweens.add({ targets: banner, angle: 2, duration: 1800, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
-        this.isModalOpen = false;
-        this.modalGroup = this.add.group();
-        this.modalGroup.setVisible(false);
+        // Wallet
+        panel(this, cx - 50, 112, 190, 40, { radius: 20, fill: '#FFFFFF', stroke: '#F1D9C2', strokeWidth: 3, shadow: true });
+        this.coinIcon = this.add.image(cx - 125, 112, 'fx_coin').setScale(0.6);
+        this.tweens.add({ targets: this.coinIcon, scaleX: 0.15, duration: 600, yoyo: true, repeat: -1, repeatDelay: 1500, ease: 'Sine.easeInOut' });
+        this.pointsText = txt(this, cx - 40, 112, '', 18, INK);
+        this.refreshPoints();
+        const rolls = this.registry.get('totalRollsLeft');
+        chip(this, cx + 112, 112, 100, '🎲', `${rolls} +1`);
 
-        // --- Header Section ---
-        // Title Banner (Sticker effect)
-        const bannerContainer = this.add.container(centerX, 70);
-        const bannerBg = this.add.graphics();
-        bannerBg.fillStyle(COLORS.popBlue, 1);
-        bannerBg.lineStyle(5, COLORS.white, 1);
-        bannerBg.fillRoundedRect(-140, -30, 280, 60, 20);
-        bannerBg.strokeRoundedRect(-140, -30, 280, 60, 20);
+        // Items
+        const items = this.generateShopItems();
+        const promoIndex = Phaser.Math.Between(0, items.length - 1);
+        items.forEach((card, i) => this.displayShopItem(card, i, i === promoIndex));
+        const relic = this.generateShopRelic();
+        if (relic) this.displayShopRelic(relic);
+        else txt(this, cx, 576, 'Nenhuma relíquia hoje... volte depois! 😸', 14, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 4 });
 
-        // Shadow for banner
-        const bannerShadow = this.add.graphics();
-        bannerShadow.fillStyle(0x000000, 0.2);
-        bannerShadow.fillRoundedRect(-140, -24, 280, 60, 20);
-
-        const bannerText = this.add.text(0, 0, 'Loja de Gatinhos', {
-            fontFamily: '"Fredoka One"',
-            fontSize: '32px',
-            color: '#ffffff',
-            stroke: '#ffffff',
-            strokeThickness: 1
-        }).setOrigin(0.5);
-
-        bannerContainer.add([bannerShadow, bannerBg, bannerText]);
-        bannerContainer.setAngle(-2);
-
-        // Currency Badge
-        const currencyY = 130;
-        const currentScore = this.registry.get('totalScore');
-
-        const badgeBg = this.add.graphics();
-        badgeBg.fillStyle(COLORS.white, 1);
-        badgeBg.lineStyle(2, COLORS.deepBrown, 0.2);
-        badgeBg.fillRoundedRect(centerX - 120, currencyY - 20, 240, 40, 20);
-        badgeBg.strokeRoundedRect(centerX - 120, currencyY - 20, 240, 40, 20);
-
-        const coinIcon = this.add.circle(centerX - 100, currencyY, 12, 0xfacc15);
-        coinIcon.setStrokeStyle(2, 0xca8a04);
-        const coinSymbol = this.add.text(centerX - 100, currencyY, '$', { fontSize: '12px', color: '#713f12', fontStyle: 'bold' }).setOrigin(0.5);
-
-        const scoreText = this.add.text(centerX + 10, currencyY, `Pontos Totais: ${currentScore}`, {
-            fontFamily: '"Nunito"',
-            fontSize: '18px',
-            color: '#5D4037',
-            fontStyle: '800'
-        }).setOrigin(0.5);
-
-        // --- Grid Section ---
-        const shopItems = this.generateShopItems();
-        this.displayShopItems(shopItems, scoreText);
-
-        const shopRelic = this.generateShopRelic();
-        if (shopRelic) {
-            this.displayShopRelic(shopRelic, scoreText);
-        }
-
-        // --- Footer Section ---
-        const footerY = 670;
-        const btnWidth = 160;
-        const btnHeight = 60;
-
-        const btnContainer = this.add.container(centerX, footerY);
-        const btnImg = this.add.image(0, 0, 'btn_proxima').setDisplaySize(btnWidth, btnHeight);
-
-        btnContainer.add([btnImg]);
-        btnContainer.setSize(btnWidth, btnHeight).setInteractive({ useHandCursor: true });
-
-        btnContainer.on('pointerover', () => {
-            this.tweens.add({ targets: btnContainer, scale: 1.05, duration: 100 });
-        });
-
-        btnContainer.on('pointerout', () => {
-            this.tweens.add({ targets: btnContainer, scale: 1, duration: 100 });
-        });
-
-        btnContainer.on('pointerdown', () => {
+        // Next phase
+        const next = this.add.image(cx, height - 34, 'btn_proxima').setDisplaySize(160, 62).setInteractive({ useHandCursor: true });
+        const base = next.scaleX;
+        this.tweens.add({ targets: next, scale: base * 1.05, duration: 800, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        next.on('pointerdown', () => {
             if (this.isModalOpen) return;
             SoundManager.play('click');
-            btnImg.setScale(0.95);
-
-            this.time.delayedCall(100, () => {
-                btnImg.setScale(1);
-                const relics: Relic[] = this.registry.get('playerRelics');
-                if (relics.some(r => r.id === 'full_bowl')) {
-                    const score = this.registry.get('totalScore');
-                    this.registry.set('totalScore', score + 50);
-                }
-
-                let rolls = this.registry.get('totalRollsLeft');
-                this.registry.set('totalRollsLeft', rolls + 1);
-
-                const phase = this.registry.get('currentPhase');
-                this.registry.set('currentPhase', phase + 1);
-                this.scene.start('PhaseIntroScene');
-            });
+            const relics: Relic[] = this.registry.get('playerRelics');
+            if (relics.some(r => r.id === 'full_bowl')) this.registry.set('totalScore', this.registry.get('totalScore') + 50);
+            this.registry.set('totalRollsLeft', this.registry.get('totalRollsLeft') + 1);
+            this.registry.set('currentPhase', this.registry.get('currentPhase') + 1);
+            goTo(this, 'PhaseIntroScene');
         });
     }
 
+    refreshPoints() {
+        this.pointsText.setText(`${this.registry.get('totalScore').toLocaleString('pt-BR')} pontos`);
+    }
+
+    spend(cost: number) {
+        const score = this.registry.get('totalScore') - cost;
+        this.registry.set('totalScore', score);
+        this.refreshPoints();
+        this.tweens.add({ targets: this.pointsText, scale: 1.2, duration: 90, yoyo: true });
+    }
+
     generateShopItems(): Card[] {
-        const allCards = Object.values(CARD_DEFINITIONS);
         const weightedPool: Card[] = [];
-        allCards.forEach(card => {
-            const weight = card.rarity === 'Common' ? 10 : (card.rarity === 'Uncommon' ? 5 : (card.rarity === 'Rare' ? 2 : 1));
+        Object.values(CARD_DEFINITIONS).forEach(card => {
+            const weight = card.rarity === 'Common' ? 10 : card.rarity === 'Uncommon' ? 5 : card.rarity === 'Rare' ? 2 : 1;
             for (let i = 0; i < weight; i++) weightedPool.push(card);
         });
-
         const selection: Card[] = [];
-        const usedIds = new Set();
-        while (selection.length < 4 && weightedPool.length > 0) {
-            const randomIndex = Phaser.Math.Between(0, weightedPool.length - 1);
-            const randomCard = weightedPool[randomIndex];
-            if (!usedIds.has(randomCard.id)) {
-                selection.push(randomCard);
-                usedIds.add(randomCard.id);
-            }
+        const used = new Set<string>();
+        while (selection.length < 4) {
+            const c = weightedPool[Phaser.Math.Between(0, weightedPool.length - 1)];
+            if (!used.has(c.id)) { selection.push(c); used.add(c.id); }
         }
         return selection;
     }
 
     generateShopRelic(): Relic | null {
         if (Math.random() < 0.5) return null;
-        const allRelics = Object.values(RELIC_DEFINITIONS);
-        const playerRelics: Relic[] = this.registry.get('playerRelics');
-        const playerRelicIds = new Set(playerRelics.map(r => r.id));
-        const availableRelics = allRelics.filter(r => !playerRelicIds.has(r.id));
-        if (availableRelics.length === 0) return null;
-
-        const weightedPool: Relic[] = [];
-        availableRelics.forEach(relic => {
-            const weight = relic.rarity === 'Common' ? 10 : (relic.rarity === 'Uncommon' ? 5 : (relic.rarity === 'Rare' ? 2 : 1));
-            for (let i = 0; i < weight; i++) weightedPool.push(relic);
+        const owned = new Set((this.registry.get('playerRelics') as Relic[]).map(r => r.id));
+        const available = Object.values(RELIC_DEFINITIONS).filter(r => !owned.has(r.id));
+        if (available.length === 0) return null;
+        const pool: Relic[] = [];
+        available.forEach(r => {
+            const weight = r.rarity === 'Common' ? 10 : r.rarity === 'Uncommon' ? 5 : r.rarity === 'Rare' ? 2 : 1;
+            for (let i = 0; i < weight; i++) pool.push(r);
         });
-        return weightedPool[Phaser.Math.Between(0, weightedPool.length - 1)];
+        return pool[Phaser.Math.Between(0, pool.length - 1)];
     }
 
-    displayShopItems(items: Card[], scoreText: Phaser.GameObjects.Text) {
-        const { width } = this.cameras.main;
-        const centerX = width / 2;
-        const cardWidth = 145;
-        const cardHeight = 160;
-        const spacing = 15;
-        const startX = centerX - cardWidth - spacing / 2 + cardWidth / 2;
-        const startY = 250;
-
-        items.forEach((card, index) => {
-            const col = index % 2;
-            const row = Math.floor(index / 2);
-            const x = centerX - (cardWidth + spacing) / 2 + (col * (cardWidth + spacing));
-            const y = startY + (row * (cardHeight + spacing));
-
-            const cardContainer = this.add.container(x, y);
-            const isBlue = index % 2 !== 0;
-            const themeColor = isBlue ? COLORS.popBlue : COLORS.popPink;
-
-            // Cartoon Shadow
-            const shadow = this.add.graphics();
-            shadow.fillStyle(0x000000, 0.15);
-            shadow.fillRoundedRect(-cardWidth / 2, -cardHeight / 2 + 6, cardWidth, cardHeight, 25);
-
-            // Card Bg
-            const bg = this.add.graphics();
-            bg.fillStyle(COLORS.pastelCream, 1);
-            bg.lineStyle(5, themeColor, 1);
-            bg.fillRoundedRect(-cardWidth / 2, -cardHeight / 2, cardWidth, cardHeight, 25);
-            bg.strokeRoundedRect(-cardWidth / 2, -cardHeight / 2, cardWidth, cardHeight, 25);
-
-            // Inner Image Holder
-            const imgBg = this.add.graphics();
-            imgBg.fillStyle(0xffffff, 1);
-            imgBg.lineStyle(2, themeColor, 0.2);
-            imgBg.fillRoundedRect(-cardWidth / 2 + 10, -cardHeight / 2 + 10, cardWidth - 20, cardWidth - 45, 15);
-            imgBg.strokeRoundedRect(-cardWidth / 2 + 10, -cardHeight / 2 + 10, cardWidth - 20, cardWidth - 45, 15);
-
-            // Promo Badge for some cards
-            let promoBadge;
-            if (index === 1 || index === 3) {
-                const badgeCont = this.add.container(cardWidth / 2 - 15, cardHeight / 2 - 45);
-                const b = this.add.graphics();
-                b.fillStyle(0xdc2626, 1);
-                b.fillRoundedRect(-30, -8, 60, 16, 4);
-                const t = this.add.text(0, 0, 'PROMOÇÃO!', { fontSize: '8px', fontFamily: '"Fredoka One"', color: '#fff' }).setOrigin(0.5);
-                badgeCont.add([b, t]).setAngle(-10);
-                promoBadge = badgeCont;
-            }
-
-            // Image
-            let cardImage;
-            if (card.image && this.textures.exists(card.id)) {
-                cardImage = this.add.image(0, -25, card.id).setDisplaySize(90, 90);
-            } else {
-                cardImage = this.add.text(0, -25, card.emoji, { fontSize: '48px' }).setOrigin(0.5);
-            }
-
-            const name = this.add.text(0, 30, card.name, {
-                fontFamily: '"Fredoka One"',
-                fontSize: '14px',
-                color: Phaser.Display.Color.IntegerToColor(themeColor).rgba,
-                align: 'center',
-                wordWrap: { width: cardWidth - 20 }
-            }).setOrigin(0.5, 0);
-
-            // Cost Button Style
-            const relics: Relic[] = this.registry.get('playerRelics') || [];
-            const hasBargainAmulet = relics.some(r => r.id === 'bargain_amulet');
-            const finalCost = hasBargainAmulet ? Math.floor(card.cost * 0.85) : card.cost;
-
-            const costGroup = this.add.container(0, cardHeight / 2 - 20);
-            const costBg = this.add.graphics();
-            costBg.fillStyle(0xF5E6D3, 1);
-            costBg.fillRoundedRect(-cardWidth / 2 + 10, -12, cardWidth - 20, 24, 12);
-            const costT = this.add.text(0, 0, `${finalCost} Pontos 🧶`, {
-                fontFamily: '"Nunito"',
-                fontSize: '12px',
-                color: '#5D4037',
-                fontStyle: '800'
-            }).setOrigin(0.5);
-            costGroup.add([costBg, costT]);
-
-            cardContainer.add([shadow, bg, imgBg, cardImage, name, costGroup]);
-            if (promoBadge) cardContainer.add(promoBadge);
-
-            cardContainer.setSize(cardWidth, cardHeight).setInteractive({ useHandCursor: true });
-
-            cardContainer.on('pointerover', () => {
-                this.tweens.add({ targets: cardContainer, scale: 1.05, duration: 100 });
-            });
-            cardContainer.on('pointerout', () => {
-                this.tweens.add({ targets: cardContainer, scale: 1, duration: 100 });
-            });
-            cardContainer.on('pointerdown', () => {
-                if (this.isModalOpen || this.registry.get('totalScore') < finalCost) return;
-                this.showBuyConfirmationModal(card, 'Card', finalCost, () => {
-                    SoundManager.play('buy');
-                    this.closeModal();
-                    let score = this.registry.get('totalScore');
-                    score -= finalCost;
-                    this.registry.set('totalScore', score);
-                    const deck = this.registry.get('playerDeck');
-                    deck.push(card);
-                    this.registry.set('playerDeck', deck);
-                    scoreText.setText(`Pontos Totais: ${score}`);
-
-                    bg.setAlpha(0.5);
-                    cardImage.setAlpha(0.5);
-                    name.setText('COMPRADO!');
-                    costGroup.setVisible(false);
-                    cardContainer.disableInteractive();
-                });
-            });
-        });
+    priceTag(x: number, y: number, cost: number, original?: number) {
+        const affordable = this.registry.get('totalScore') >= cost;
+        const c = this.add.container(x, y);
+        c.add(panel(this, 0, 0, 118, 30, {
+            radius: 15, fill: affordable ? ['#FFE38A', '#F7B733'] : ['#E8DFD8', '#CFC3BA'],
+            edge: affordable ? '#C98A06' : '#A39488', edgeHeight: 4, stroke: '#FFFFFF', strokeWidth: 2, gloss: true,
+        }));
+        c.add(this.add.image(-42, -2, 'fx_coin').setScale(0.4));
+        c.add(txt(this, 8, -2, `${cost}`, 16, affordable ? '#7A4A00' : '#7D7068'));
+        if (original && original !== cost) {
+            const old = txt(this, 8, -26, `${original}`, 12, NEGATIVE, { stroke: '#FFFFFF', strokeThickness: 4 });
+            c.add(old);
+            const strike = this.add.rectangle(8, -26, old.width, 2, 0xE0475B);
+            c.add(strike);
+        }
+        return c;
     }
 
-    displayShopRelic(relic: Relic, scoreText: Phaser.GameObjects.Text) {
-        const { width } = this.cameras.main;
-        const centerX = width / 2;
-        const cardWidth = 330;
-        const cardHeight = 100;
-        const y = 570;
+    notEnough(target: Phaser.GameObjects.Container) {
+        SoundManager.play('lose');
+        floatText(this, target.x, target.y - 40, 'Pontos insuficientes', NEGATIVE, 18);
+        this.tweens.add({ targets: target, x: target.x + 6, duration: 50, yoyo: true, repeat: 3 });
+    }
 
-        const container = this.add.container(centerX, y);
+    displayShopItem(card: Card, index: number, promo: boolean) {
+        const cx = this.cameras.main.width / 2;
+        const col = index % 2, row = Math.floor(index / 2);
+        const x = cx + (col === 0 ? -86 : 86);
+        const y = 238 + row * 178;
+        const original = Math.floor(card.cost * this.discount());
+        const cost = promo ? Math.floor(original * 0.75) : original;
 
-        // Shadow and Base
-        const shadow = this.add.graphics();
-        shadow.fillStyle(0x000000, 0.1);
-        shadow.fillRoundedRect(-cardWidth / 2, -cardHeight / 2 + 5, cardWidth, cardHeight, 25);
+        const slot = this.add.container(x, y);
+        slot.add(panel(this, 0, 14, 156, 172, { radius: 24, fill: 'rgba(255,255,255,0.75)', stroke: '#FFFFFF', strokeWidth: 3, shadow: true }));
+        const view = cardView(this, card, 104, { glow: true });
+        view.setPosition(0, 0);
+        slot.add(view);
+        const tag = this.priceTag(0, 84, cost, promo ? original : undefined);
+        slot.add(tag);
+        if (promo) {
+            const b = this.add.container(46, -64).setAngle(12);
+            b.add(panel(this, 0, 0, 74, 24, { radius: 8, fill: ['#FF6B6B', '#E0475B'], stroke: '#FFFFFF', strokeWidth: 2 }));
+            b.add(txt(this, 0, 0, '-25%!', 13, '#FFFFFF'));
+            this.tweens.add({ targets: b, scale: 1.12, duration: 500, yoyo: true, repeat: -1 });
+            slot.add(b);
+        }
+        this.tweens.add({ targets: view, y: -5, duration: 1300 + index * 150, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
-        const bg = this.add.graphics();
-        bg.fillStyle(COLORS.white, 1);
-        bg.lineStyle(4, COLORS.popPurple, 0.5);
-        bg.fillRoundedRect(-cardWidth / 2, -cardHeight / 2, cardWidth, cardHeight, 25);
-        bg.strokeRoundedRect(-cardWidth / 2, -cardHeight / 2, cardWidth, cardHeight, 25);
-
-        // Special Glow for Relic
-        const innerGlow = this.add.graphics();
-        innerGlow.fillStyle(COLORS.popPurple, 0.1);
-        innerGlow.fillRoundedRect(-cardWidth / 2 + 4, -cardHeight / 2 + 4, cardWidth - 8, cardHeight - 8, 20);
-
-        // Badge
-        const badgeCont = this.add.container(0, -cardHeight / 2);
-        const bBg = this.add.graphics();
-        bBg.fillStyle(COLORS.popGold, 1);
-        bBg.lineStyle(2, COLORS.white, 1);
-        bBg.fillRoundedRect(-60, -12, 120, 24, 12);
-        bBg.strokeRoundedRect(-60, -12, 120, 24, 12);
-        const bText = this.add.text(0, 0, '★ LENDÁRIO ★', { fontFamily: '"Fredoka One"', fontSize: '10px', color: '#5D4037' }).setOrigin(0.5);
-        badgeCont.add([bBg, bText]);
-
-        // Content
-        const imgHolder = this.add.graphics();
-        imgHolder.fillStyle(COLORS.popPurple, 0.15);
-        imgHolder.fillRoundedRect(-cardWidth / 2 + 15, -35, 70, 70, 15);
-
-        const emoji = this.add.text(-cardWidth / 2 + 50, 0, relic.emoji, { fontSize: '40px' }).setOrigin(0.5);
-        const name = this.add.text(-cardWidth / 2 + 100, -25, relic.name, { fontFamily: '"Fredoka One"', fontSize: '18px', color: '#AB47BC' }).setOrigin(0, 0.5);
-
-        const relicsInInv: Relic[] = this.registry.get('playerRelics') || [];
-        const hasBargainAmulet = relicsInInv.some(r => r.id === 'bargain_amulet');
-        const finalCost = hasBargainAmulet ? Math.floor(relic.cost * 0.85) : relic.cost;
-
-        const costCont = this.add.container(-cardWidth / 2 + 100, 20);
-        const costBg = this.add.graphics();
-        costBg.fillStyle(COLORS.popPurple, 1);
-        costBg.fillRoundedRect(0, -15, 120, 30, 15);
-        const costT = this.add.text(60, 0, `${finalCost} Pontos 🧶`, { fontFamily: '"Nunito"', fontSize: '14px', color: '#ffffff', fontStyle: '800' }).setOrigin(0.5);
-        costCont.add([costBg, costT]);
-
-        container.add([shadow, bg, innerGlow, badgeCont, imgHolder, emoji, name, costCont]);
-        container.setSize(cardWidth, cardHeight).setInteractive({ useHandCursor: true });
-
-        container.on('pointerdown', () => {
-            if (this.isModalOpen || this.registry.get('totalScore') < finalCost) return;
-            this.showBuyConfirmationModal(relic, 'Relic', finalCost, () => {
+        slot.setSize(156, 172).setInteractive({ useHandCursor: true });
+        slot.on('pointerover', () => this.tweens.add({ targets: slot, scale: 1.04, duration: 120 }));
+        slot.on('pointerout', () => this.tweens.add({ targets: slot, scale: 1, duration: 120 }));
+        slot.on('pointerdown', () => {
+            if (this.isModalOpen) return;
+            if (this.registry.get('totalScore') < cost) { this.notEnough(slot); return; }
+            this.showBuyConfirmationModal(card, 'Card', cost, () => {
                 SoundManager.play('buy');
-                this.closeModal();
-                let score = this.registry.get('totalScore');
-                score -= finalCost;
-                this.registry.set('totalScore', score);
-                const playerRelics = this.registry.get('playerRelics');
-                playerRelics.push(relic);
-                this.registry.set('playerRelics', playerRelics);
-                scoreText.setText(`Pontos Totais: ${score}`);
-
-                bg.setAlpha(0.5);
-                emoji.setAlpha(0.5);
-                name.setText('ADQUIRIDO!');
-                costCont.setVisible(false);
-                container.disableInteractive();
+                this.spend(cost);
+                const deck = this.registry.get('playerDeck');
+                deck.push(card);
+                this.registry.set('playerDeck', deck);
+                coinBurst(this, x, y);
+                burst(this, x, y, { count: 18 });
+                this.markSold(slot, view, tag, 'COMPRADO!');
             });
         });
     }
 
-    closeModal() {
-        SoundManager.play('click');
-        this.modalGroup.clear(true, true);
-        this.modalGroup.setVisible(false);
-        this.isModalOpen = false;
+    markSold(slot: Phaser.GameObjects.Container, art: Phaser.GameObjects.GameObject, tag: Phaser.GameObjects.Container, label: string) {
+        slot.disableInteractive();
+        this.tweens.killTweensOf(art);
+        (art as any).setAlpha(0.4);
+        tag.setVisible(false);
+        const stamp = txt(this, 0, 10, label, 22, NEGATIVE, { stroke: '#FFFFFF', strokeThickness: 6 }).setAngle(-14).setScale(2.5).setAlpha(0);
+        slot.add(stamp);
+        this.tweens.add({ targets: stamp, scale: 1, alpha: 1, duration: 260, ease: 'Back.easeOut' });
+        // refresh other price tags (affordability may have changed)
+    }
+
+    displayShopRelic(relic: Relic) {
+        const cx = this.cameras.main.width / 2;
+        const y = 576;
+        const cost = Math.floor(relic.cost * this.discount());
+        const rarity = RARITY[relic.rarity];
+        const c = this.add.container(cx, y);
+        c.add(panel(this, 0, 0, 350, 92, { radius: 26, fill: ['#FFFFFF', '#F6ECFA'], stroke: Phaser.Display.Color.IntegerToColor(rarity.color).rgba, strokeWidth: 4, shadow: true }));
+        const glow = this.add.image(-130, 0, 'fx_glow').setTint(rarity.color).setDisplaySize(110, 110).setAlpha(0.6);
+        this.tweens.add({ targets: glow, alpha: 0.25, duration: 900, yoyo: true, repeat: -1 });
+        const icon = this.add.text(-130, 0, relic.emoji, { fontSize: '40px' }).setOrigin(0.5);
+        this.tweens.add({ targets: icon, angle: { from: -8, to: 8 }, duration: 1100, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        const badge = this.add.container(0, -46);
+        badge.add(panel(this, 0, 0, 150, 24, { radius: 12, fill: Phaser.Display.Color.IntegerToColor(rarity.color).rgba, stroke: '#FFFFFF', strokeWidth: 2 }));
+        badge.add(txt(this, 0, 0, `★ RELÍQUIA ${rarity.label.toUpperCase()} ★`, 10, '#FFFFFF', { stroke: '#00000040', strokeThickness: 3 }));
+        const name = this.add.text(-86, -18, relic.name, { fontFamily: FONT, fontSize: '16px', color: rarity.hex }).setOrigin(0, 0.5);
+        const desc = this.add.text(-86, 6, relic.description, { fontFamily: BODY_FONT, fontSize: '11px', fontStyle: '800', color: INK, wordWrap: { width: 160 } }).setOrigin(0, 0.5);
+        const tag = this.priceTag(112, 22, cost);
+        tag.setScale(0.85);
+        c.add([glow, icon, name, desc, tag, badge]);
+
+        c.setSize(350, 92).setInteractive({ useHandCursor: true });
+        c.on('pointerdown', () => {
+            if (this.isModalOpen) return;
+            if (this.registry.get('totalScore') < cost) { this.notEnough(c); return; }
+            this.showBuyConfirmationModal(relic, 'Relic', cost, () => {
+                SoundManager.play('buy');
+                this.spend(cost);
+                const relics = this.registry.get('playerRelics');
+                relics.push(relic);
+                this.registry.set('playerRelics', relics);
+                coinBurst(this, cx, y);
+                burst(this, cx, y, { count: 24, tint: [rarity.color, 0xFFFFFF] });
+                this.markSold(c, icon, tag, 'ADQUIRIDO!');
+            });
+        });
     }
 
     showBuyConfirmationModal(item: Card | Relic, itemType: 'Card' | 'Relic', cost: number, onConfirm: () => void) {
-        this.isModalOpen = true;
-        this.modalGroup.clear(true, true).setDepth(20);
-
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-        const centerY = height / 2;
-
-        const blocker = this.add.graphics().fillStyle(COLORS.black, 0.8).fillRect(0, 0, width, height);
-        blocker.setInteractive(new Phaser.Geom.Rectangle(0, 0, width, height), Phaser.Geom.Rectangle.Contains);
-
-        const modalY = centerY - 50;
-        const modalWidth = 320;
-        const modalHeight = 500;
-
-        // Modal Shadow
-        const shadow = this.add.graphics().fillStyle(0x000000, 0.3).fillRoundedRect(centerX - modalWidth / 2 + 8, modalY - modalHeight / 2 + 8, modalWidth, modalHeight, 25);
-
-        // Modal Body
-        const modalBg = this.add.graphics().fillStyle(COLORS.white, 1).fillRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, modalHeight, 25);
-        modalBg.lineStyle(6, COLORS.popPurple, 1).strokeRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, modalHeight, 25);
-
-        // Header
-        const headerH = 60;
-        const header = this.add.graphics().fillStyle(COLORS.pastelCream, 1).fillRoundedRect(centerX - modalWidth / 2, modalY - modalHeight / 2, modalWidth, headerH, { tl: 25, tr: 25, bl: 0, br: 0 });
-        header.lineStyle(2, 0xd1d5db, 1).moveTo(centerX - modalWidth / 2, modalY - modalHeight / 2 + headerH).lineTo(centerX + modalWidth / 2, modalY - modalHeight / 2 + headerH).strokePath();
-
-        const title = this.add.text(centerX, modalY - modalHeight / 2 + headerH / 2, item.name, {
-            fontFamily: 'Fredoka One',
-            fontSize: '22px',
-            color: COLORS.deepBrown
-        }).setOrigin(0.5);
-
-        // Art Focus
-        let art;
-        const artSize = 220;
-        if ((item as Card).image && this.textures.exists(item.id)) {
-            art = this.add.image(centerX, modalY - 40, item.id).setDisplaySize(artSize, artSize);
-        } else {
-            art = this.add.text(centerX, modalY - 40, item.emoji, { fontSize: '120px' }).setOrigin(0.5);
-        }
-
-        // Info Section
-        const infoBg = this.add.graphics().fillStyle(0xF5E6D3, 0.5).fillRoundedRect(centerX - 140, modalY + 95, 280, 110, 15);
-        const desc = this.add.text(centerX, modalY + 130, item.description, {
-            fontFamily: 'Nunito',
-            fontSize: '14px',
-            color: COLORS.deepBrown,
-            align: 'center',
-            wordWrap: { width: 260 },
-            fontStyle: '600'
-        }).setOrigin(0.5);
-
-        const costText = this.add.text(centerX, modalY + 185, `Custo: ${cost} Pontos 🧶`, {
-            fontFamily: 'Fredoka One',
-            fontSize: '18px',
-            color: '#AB47BC'
-        }).setOrigin(0.5);
-
-        // Buttons
-        const btnY = modalY + 260;
-        const confirmBtn = this.add.container(centerX - 75, btnY);
-        const confirmLabel = itemType === 'Card' ? 'Comprar' : 'Adquirir';
-        const cBg = this.add.graphics().fillStyle(0x16a34a, 1).fillRoundedRect(-65, -20, 130, 40, 20);
-        const cTxt = this.add.text(0, 0, confirmLabel, { fontFamily: 'Fredoka One', fontSize: '18px', color: '#fff' }).setOrigin(0.5);
-        confirmBtn.add([cBg, cTxt]);
-        confirmBtn.setSize(130, 40).setInteractive({ useHandCursor: true });
-        confirmBtn.on('pointerdown', onConfirm);
-
-        const cancelBtn = this.add.container(centerX + 75, btnY);
-        const rBg = this.add.graphics().fillStyle(COLORS.btnRed, 1).fillRoundedRect(-65, -20, 130, 40, 20);
-        const rTxt = this.add.text(0, 0, 'Voltar', { fontFamily: 'Fredoka One', fontSize: '18px', color: '#fff' }).setOrigin(0.5);
-        cancelBtn.add([rBg, rTxt]);
-        cancelBtn.setSize(130, 40).setInteractive({ useHandCursor: true });
-        cancelBtn.on('pointerdown', () => this.closeModal());
-
-        this.modalGroup.addMultiple([blocker, shadow, modalBg, header, title, art, infoBg, desc, costText, confirmBtn, cancelBtn]);
-        this.modalGroup.setVisible(true);
+        SoundManager.play('card');
+        this.openModals++;
+        const rarity = RARITY[item.rarity];
+        const m = modal(this, 320, 500, item.name, rarity.color, () => { this.openModals--; });
+        const art = cardView(this, item, 150, { glow: true }).setPosition(0, -95);
+        this.tweens.add({ targets: art, y: -101, duration: 1400, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        m.box.add(art);
+        m.box.add(panel(this, 0, 60, 96, 22, { radius: 11, fill: Phaser.Display.Color.IntegerToColor(rarity.color).rgba }));
+        m.box.add(txt(this, 0, 60, rarity.label.toUpperCase(), 11, '#FFFFFF', { stroke: '#00000040', strokeThickness: 3 }));
+        m.box.add(panel(this, 0, 110, 280, 64, { radius: 16, fill: '#FFF4E6', stroke: '#F1D9C2', strokeWidth: 2 }));
+        m.box.add(txt(this, 0, 110, item.description, 14, INK, { fontFamily: BODY_FONT, fontStyle: '800', wordWrap: { width: 260 } }));
+        m.box.add(this.add.image(-62, 165, 'fx_coin').setScale(0.5));
+        m.box.add(txt(this, 8, 165, `${cost} pontos`, 20, '#C77700'));
+        m.box.add(button(this, -74, 218, itemType === 'Card' ? 'Comprar' : 'Adquirir', () => { m.close(); onConfirm(); }, { w: 130, h: 48, style: 'green', fontSize: 20, sound: false }));
+        m.box.add(button(this, 74, 218, 'Voltar', () => m.close(), { w: 130, h: 48, style: 'pink', fontSize: 20 }));
     }
+}
+
+// ============================================================ End screens
+
+function buildEndScreen(scene: Phaser.Scene, won: boolean) {
+    enterScene(scene);
+    const { width, height } = scene.cameras.main;
+    const cx = width / 2;
+    backdrop(scene, 'fundo_fase', { tint: won ? [0xFFE082] : [0xB0BEC5] });
+
+    const finalScore: number = scene.registry.get('totalScore');
+    const finalPhase: number = scene.registry.get('currentPhase');
+    const highScore: number = scene.registry.get('highScore') ?? 0;
+    const newHighScore = finalScore > highScore;
+    if (newHighScore) {
+        setHighScore(finalScore);
+        scene.registry.set('highScore', finalScore);
+    }
+
+    if (won) {
+        SoundManager.play('fanfare');
+        confetti(scene, 4000);
+        scene.time.addEvent({ delay: 4500, loop: true, callback: () => confetti(scene, 1500) });
+    } else {
+        SoundManager.play('lose');
+    }
+
+    const rays = scene.add.image(cx, 170, 'fx_rays').setScale(1.6).setAlpha(won ? 0.8 : 0.35).setTint(won ? 0xFFD54F : 0xB0BEC5);
+    scene.tweens.add({ targets: rays, angle: 360, duration: 16000, repeat: -1 });
+    const cat = fitImage(scene.add.image(cx, 170, 'gato_meta'), 130, 130);
+    if (won) {
+        scene.tweens.add({ targets: cat, y: 150, duration: 450, yoyo: true, repeat: -1, ease: 'Quad.easeOut' });
+    } else {
+        cat.setAngle(-12).setTint(0xD7CCC8);
+        scene.tweens.add({ targets: cat, angle: 12, duration: 1600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        // a little tear
+        const tear = scene.add.circle(cx + 24, 190, 5, 0x81D4FA);
+        scene.tweens.add({ targets: tear, y: 240, alpha: 0, duration: 1200, repeat: -1, repeatDelay: 600 });
+    }
+
+    const title = txt(scene, cx, 280, won ? 'VOCÊ VENCEU!' : 'Fim de Jogo', 48, won ? '#F7B733' : '#E0475B', { stroke: '#FFFFFF', strokeThickness: 12 });
+    title.setShadow(0, 5, 'rgba(139,90,60,0.3)', 0, true, false).setScale(0);
+    scene.tweens.add({ targets: title, scale: 1, duration: 500, ease: 'Back.easeOut' });
+
+    const card = scene.add.container(cx, 420);
+    card.add(panel(scene, 0, 0, 320, 180, { radius: 28, fill: ['#FFFFFF', '#FFF7EC'], stroke: won ? '#F7B733' : '#F48FB1', strokeWidth: 5, shadow: true }));
+    const rows: [string, string][] = [
+        [won ? '🏆 Jogo zerado!' : '🐾 Fase alcançada', won ? `${FINAL_PHASE}/${FINAL_PHASE}` : `${finalPhase}/${FINAL_PHASE}`],
+        ['⭐ Pontuação', finalScore.toLocaleString('pt-BR')],
+        ['👑 Recorde', Math.max(highScore, finalScore).toLocaleString('pt-BR')],
+    ];
+    rows.forEach(([label, value], i) => {
+        const y = -52 + i * 48;
+        card.add(scene.add.text(-130, y, label, { fontFamily: FONT, fontSize: '18px', color: INK_SOFT }).setOrigin(0, 0.5));
+        card.add(scene.add.text(130, y, value, { fontFamily: FONT, fontSize: '22px', color: INK }).setOrigin(1, 0.5));
+        if (i < rows.length - 1) card.add(scene.add.rectangle(0, y + 24, 270, 2, 0xF1D9C2));
+    });
+    card.setAlpha(0).setY(460);
+    scene.tweens.add({ targets: card, alpha: 1, y: 420, duration: 400, delay: 200, ease: 'Back.easeOut' });
+
+    if (newHighScore) {
+        const nr = scene.add.container(cx + 105, 104).setAngle(12);
+        nr.add(panel(scene, 0, 0, 140, 34, { radius: 17, fill: ['#FFE38A', '#F7B733'], stroke: '#FFFFFF', strokeWidth: 3, gloss: true, shadow: true }));
+        nr.add(txt(scene, 0, -1, 'NOVO RECORDE!', 15, '#FFFFFF', { stroke: '#8A5A00', strokeThickness: 4 }));
+        scene.tweens.add({ targets: nr, scale: 1.12, duration: 350, yoyo: true, repeat: -1 });
+        scene.time.addEvent({ delay: 900, loop: true, callback: () => burst(scene, nr.x, nr.y, { count: 8, speed: [60, 140] }) });
+    }
+
+    button(scene, cx, 570, 'Jogar Novamente', () => { resetRun(scene.registry); goTo(scene, 'PhaseIntroScene'); }, { w: 260, h: 60, style: won ? 'gold' : 'green', fontSize: 24 });
+    button(scene, cx, 645, 'Menu Principal', () => goTo(scene, 'MainMenuScene'), { w: 220, h: 50, style: 'pink', fontSize: 20 });
 }
 
 class GameOverScene extends Phaser.Scene {
-    // FIX: Declare Phaser properties to resolve TypeScript errors.
-    add!: Phaser.GameObjects.GameObjectFactory;
-    cameras!: Phaser.Cameras.Scene2D.CameraManager;
-    registry!: Phaser.Data.DataManager;
-    scene!: Phaser.Scenes.ScenePlugin;
-    tweens!: Phaser.Tweens.TweenManager;
-
     constructor() { super('GameOverScene'); }
-
-    create() {
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-        this.add.image(centerX, height / 2, 'fundo_fase').setDisplaySize(width, height);
-        const finalScore = this.registry.get('totalScore');
-        const finalPhase = this.registry.get('currentPhase');
-        const highScore = this.registry.get('highScore');
-        let newHighScore = false;
-
-        if (finalScore > highScore) {
-            setHighScore(finalScore);
-            this.registry.set('highScore', finalScore);
-            newHighScore = true;
-        }
-
-        this.add.text(centerX, 150, 'Fim de Jogo', { fontSize: '56px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5);
-        this.add.text(centerX, 230, `Você chegou até a Fase ${finalPhase}`, { fontSize: '22px', color: '#fecaca' }).setOrigin(0.5);
-        this.add.text(centerX, 270, `Pontuação Final: ${finalScore}`, { fontSize: '28px', color: '#ffffff' }).setOrigin(0.5);
-
-        if (newHighScore) {
-            const hsText = this.add.text(centerX, 330, 'NOVO RECORDE!', { fontSize: '36px', color: '#fcd34d', fontStyle: 'bold' }).setOrigin(0.5);
-            this.tweens.add({ targets: hsText, scale: 1.1, duration: 300, yoyo: true, repeat: -1 });
-        } else {
-            this.add.text(centerX, 330, `Recorde: ${highScore}`, { fontSize: '22px', color: '#fcd34d' }).setOrigin(0.5);
-        }
-
-        const restartButton = this.add.text(centerX, 480, 'Jogar Novamente', { fontSize: '28px', color: '#ffffff', backgroundColor: '#b91c1c', padding: { x: 20, y: 10 }, fontStyle: 'bold' }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-        restartButton.on('pointerdown', () => {
-            SoundManager.play('click');
-            this.registry.set('totalScore', 0);
-            this.registry.set('currentPhase', 1);
-            this.registry.set('totalRollsLeft', STARTING_ROLLS);
-            const startingDeck = STARTING_DECK_IDS.map(id => CARD_DEFINITIONS[id]);
-            this.registry.set('playerDeck', startingDeck);
-            this.scene.start('PhaseIntroScene');
-        });
-
-        const menuButton = this.add.text(centerX, 560, 'Menu Principal', { fontSize: '28px', color: '#ffffff', backgroundColor: '#4a5568', padding: { x: 20, y: 10 }, fontStyle: 'bold' }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-        menuButton.on('pointerdown', () => {
-            SoundManager.play('click');
-            this.scene.start('MainMenuScene');
-        });
-    }
+    create() { buildEndScreen(this, false); }
 }
 
 class GameWonScene extends Phaser.Scene {
-    add!: Phaser.GameObjects.GameObjectFactory;
-    cameras!: Phaser.Cameras.Scene2D.CameraManager;
-    registry!: Phaser.Data.DataManager;
-    scene!: Phaser.Scenes.ScenePlugin;
-    tweens!: Phaser.Tweens.TweenManager;
-
     constructor() { super('GameWonScene'); }
-
-    create() {
-        const { width, height } = this.cameras.main;
-        const centerX = width / 2;
-        this.add.image(centerX, height / 2, 'fundo_fase').setDisplaySize(width, height);
-        const finalScore = this.registry.get('totalScore');
-        const highScore = this.registry.get('highScore');
-        let newHighScore = false;
-
-        if (finalScore > highScore) {
-            setHighScore(finalScore);
-            this.registry.set('highScore', finalScore);
-            newHighScore = true;
-        }
-
-        this.add.text(centerX, 150, 'VOCÊ VENCEU!', { fontSize: '56px', color: '#fcd34d', fontStyle: 'bold' }).setOrigin(0.5);
-        this.add.text(centerX, 230, `Você zerou o Jogo dos Dados!`, { fontSize: '22px', color: '#dcfce7' }).setOrigin(0.5);
-        this.add.text(centerX, 270, `Pontuação Final: ${finalScore}`, { fontSize: '28px', color: '#ffffff' }).setOrigin(0.5);
-
-        if (newHighScore) {
-            const hsText = this.add.text(centerX, 330, 'NOVO RECORDE!', { fontSize: '36px', color: '#fcd34d', fontStyle: 'bold' }).setOrigin(0.5);
-            this.tweens.add({ targets: hsText, scale: 1.1, duration: 300, yoyo: true, repeat: -1 });
-        } else {
-            this.add.text(centerX, 330, `Recorde: ${highScore}`, { fontSize: '22px', color: '#fcd34d' }).setOrigin(0.5);
-        }
-
-        const restartButton = this.add.text(centerX, 480, 'Jogar Novamente', { fontSize: '28px', color: '#ffffff', backgroundColor: '#166534', padding: { x: 20, y: 10 }, fontStyle: 'bold' }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-        restartButton.on('pointerdown', () => {
-            SoundManager.play('click');
-            this.registry.set('totalScore', 0);
-            this.registry.set('currentPhase', 1);
-            this.registry.set('totalRollsLeft', STARTING_ROLLS);
-            const startingDeck = STARTING_DECK_IDS.map(id => CARD_DEFINITIONS[id]);
-            this.registry.set('playerDeck', startingDeck);
-            this.scene.start('PhaseIntroScene');
-        });
-
-        const menuButton = this.add.text(centerX, 560, 'Menu Principal', { fontSize: '28px', color: '#ffffff', backgroundColor: '#4a5568', padding: { x: 20, y: 10 }, fontStyle: 'bold' }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-        menuButton.on('pointerdown', () => {
-            SoundManager.play('click');
-            this.scene.start('MainMenuScene');
-        });
-    }
+    create() { buildEndScreen(this, true); }
 }
+
+// ============================================================ boot
 
 const config: Phaser.Types.Core.GameConfig = {
     type: Phaser.AUTO,
@@ -2426,9 +1504,11 @@ const config: Phaser.Types.Core.GameConfig = {
         width: 400,
         height: 700,
     },
-    parent: document.body,
-    backgroundColor: '#111827',
+    parent: 'game',
+    backgroundColor: '#FFE9EF',
+    render: { antialias: true, roundPixels: false },
     scene: [PreloadScene, MainMenuScene, PhaseIntroScene, MainGameScene, ShopScene, GameOverScene, GameWonScene],
 };
 
 const game = new Phaser.Game(config);
+if (import.meta.env.DEV) Object.assign(window as any, { game, CARDS: CARD_DEFINITIONS, RELICS: RELIC_DEFINITIONS });

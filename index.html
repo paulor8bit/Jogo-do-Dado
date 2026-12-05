@@ -1,42 +1,43 @@
-
 <!DOCTYPE html>
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Jogo dos Dados (Phaser)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#FFC2D2" />
+    <title>Jogo do Dado</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Fredoka+One&family=Nunito:wght@600;800&display=swap" rel="stylesheet">
     <style>
-      body {
+      html, body {
         margin: 0;
         padding: 0;
-        background-color: #111827; /* bg-gray-900 */
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        min-height: 100vh;
-        font-family: 'Nunito', sans-serif;
+        height: 100%;
         overflow: hidden; /* Prevent scrolling on mobile */
+        background:
+          radial-gradient(circle at 20% 20%, #FFE4EC 0, transparent 45%),
+          radial-gradient(circle at 80% 80%, #E1F5FE 0, transparent 45%),
+          #FCE4EC;
+        font-family: 'Nunito', sans-serif;
+        -webkit-tap-highlight-color: transparent;
+        user-select: none;
+      }
+      #game {
+        width: 100%;
+        height: 100%;
       }
       canvas {
         display: block;
-        margin: 0 auto;
+        border-radius: 18px;
+        box-shadow: 0 20px 60px rgba(93, 58, 36, 0.25);
+      }
+      @media (max-width: 500px) {
+        canvas { border-radius: 0; box-shadow: none; }
       }
     </style>
-  <script type="importmap">
-{
-  "imports": {
-    "phaser": "https://esm.sh/phaser@^3.90.0",
-    "react": "https://esm.sh/react@^19.1.0",
-    "react/": "https://esm.sh/react@^19.1.0/"
-  }
-}
-</script>
-<link rel="stylesheet" href="/index.css">
-</head>
+  </head>
   <body>
+    <div id="game"></div>
     <script type="module" src="/index.tsx"></script>
   </body>
 </html>

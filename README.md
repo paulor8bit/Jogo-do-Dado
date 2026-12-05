@@ -47,42 +47,34 @@ Além das cartas, você pode adquirir **Relíquias** na loja. Relíquias são it
 
 ## Como Jogar Localmente
 
-Este projeto é construído com Phaser 3 e TypeScript, e não requer um processo de compilação complexo para ser executado. Você só precisa de um servidor web local simples.
+O projeto usa **Vite** + **Phaser 3** + **TypeScript**.
 
-### Pré-requisitos
+```bash
+npm install
+npm run dev      # abre em http://localhost:3000
+npm run build    # gera a pasta dist/ pronta para publicar
+```
 
-*   [Node.js](https://nodejs.org/) (que inclui o `npx`).
-*   Um navegador web moderno (Chrome, Firefox, Safari, Edge).
+O `npm run build` também copia para `dist/` as imagens usadas em tempo de execução (`tela/`, `assets/cards/`, `assets/sprites/`, fundo e música).
 
-### Passos para Instalação e Execução
+## Estrutura do Código
 
-1.  **Clone o Repositório**
-    Se você estiver usando `git`, clone este repositório para sua máquina local. Caso contrário, apenas baixe os arquivos do projeto e coloque-os em uma pasta.
+| Arquivo | Conteúdo |
+| --- | --- |
+| `index.tsx` | Cenas do jogo (carregamento, menu, intro da fase, partida, loja, fim de jogo) |
+| `src/data.ts` | Cartas, relíquias, condições de fase e metas de pontuação |
+| `src/sprites.ts` | Sprites gerados por código: dados 3D, partículas (estrelas, moedas, confete, patinhas), painéis e botões |
+| `src/ui.ts` | Componentes visuais: botões, cartas, modais, transições, efeitos de partículas |
+| `src/sound.ts` | Efeitos sonoros sintetizados (Web Audio) e música |
+| `assets/cards/*.webp` | Sprites otimizados das cartas (gerados a partir das artes originais em `assets/*.png`) |
 
-2.  **Navegue até a Pasta do Projeto**
-    Abra seu terminal ou prompt de comando e use o comando `cd` para entrar na pasta onde você salvou os arquivos do projeto.
-
-    ```bash
-    cd caminho/para/o/projeto
-    ```
-
-3.  **Inicie um Servidor Web Local**
-    A maneira mais fácil de fazer isso é usando `npx`, que executa pacotes Node.js sem a necessidade de instalá-los globalmente. Execute o seguinte comando no seu terminal:
-
-    ```bash
-    npx serve
-    ```
-
-    Este comando iniciará um servidor web local. O terminal mostrará um endereço, geralmente algo como `http://localhost:3000`.
-
-4.  **Abra o Jogo no Navegador**
-    Copie o endereço `http://localhost:3000` (ou o que for exibido no seu terminal) e cole-o na barra de endereço do seu navegador. O jogo deve carregar e estar pronto para jogar!
+> Ao adicionar uma carta nova, coloque a arte em `assets/` e gere a versão otimizada em `assets/cards/<id-da-carta>.webp` (altura de 440px).
 
 ## Tecnologias Utilizadas
 
-*   **Phaser 3**: Um framework rápido, gratuito e divertido para a criação de jogos 2D em HTML5.
-*   **TypeScript**: Para adicionar tipagem estática ao JavaScript, tornando o código mais robusto e fácil de manter.
-*   **ES Modules (via Import Maps)**: O projeto usa módulos ES6 nativos no navegador, com as dependências (como o Phaser) sendo carregadas diretamente de um CDN através de um `importmap` no `index.html`.
+*   **Phaser 3**: framework de jogos 2D em HTML5 (sistema de partículas, tweens, câmeras).
+*   **TypeScript**: tipagem estática.
+*   **Vite**: servidor de desenvolvimento e build.
 
 ## Como Publicar (Deploy)
 
