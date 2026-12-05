@@ -9,6 +9,7 @@ import {
 import {
     FONT, BODY_FONT, INK, INK_SOFT, RARITY, POSITIVE, NEGATIVE, NEUTRAL, txt, panel, button, roundButton, chip,
     cardView, burst, coinBurst, confetti, ambient, floatText, banner, enterScene, goTo, backdrop, modal, fitImage, CARD_RATIO,
+    shockwave, trail, screenPulse, gradientText, GOLD,
 } from './src/ui';
 
 // ============================================================ helpers
@@ -24,6 +25,34 @@ function resetRun(registry: Phaser.Data.DataManager) {
 }
 
 const isMochi = (card: Card) => card.name.toLowerCase().includes('mochi');
+
+/** Pill with a label and an animated on/off switch. */
+function toggleSwitch(scene: Phaser.Scene, x: number, y: number, w: number, icons: [string, string], label: string,
+    getState: () => boolean, toggle: () => boolean) {
+    const c = scene.add.container(x, y).setDepth(6);
+    c.add(panel(scene, 0, 0, w, 44, { radius: 22, fill: ['#FFFBF5', '#FCEFE2'], stroke: '#E9C9AE', strokeWidth: 3, shadow: true }));
+    const text = txt(scene, -22, 0, '', 16, INK);
+    const track = scene.add.graphics();
+    const trackW = 44, trackH = 24, tx = w / 2 - trackW / 2 - 12;
+    const knob = scene.add.circle(0, 0, 9, 0xffffff).setStrokeStyle(2, 0xD7C0AE);
+    c.add([text, track, knob]);
+    const draw = (on: boolean, animate: boolean) => {
+        track.clear();
+        track.fillStyle(on ? 0x7DD1B6 : 0xE0D3C8, 1).fillRoundedRect(tx - trackW / 2, -trackH / 2, trackW, trackH, trackH / 2);
+        text.setText(`${on ? icons[0] : icons[1]} ${label}`);
+        const kx = on ? tx + trackW / 2 - 12 : tx - trackW / 2 + 12;
+        if (animate) scene.tweens.add({ targets: knob, x: kx, duration: 200, ease: 'Back.easeOut' }); else knob.x = kx;
+    };
+    draw(getState(), false);
+    c.setSize(w, 44).setInteractive({ useHandCursor: true });
+    c.on('pointerdown', () => {
+        const on = toggle();
+        SoundManager.play('click', { pitch: on ? 1.3 : 0.8 });
+        draw(on, true);
+        scene.tweens.add({ targets: c, scale: 0.94, duration: 70, yoyo: true });
+    });
+    return c;
+}
 
 // ============================================================ Preload
 
@@ -134,28 +163,10 @@ class MainMenuScene extends Phaser.Scene {
         const goal = txt(this, cx, 410, 'Chegue a 10.000 pontos para vencer!', 15, INK_SOFT, { stroke: '#FFFFFF', strokeThickness: 5 }).setDepth(6);
         this.tweens.add({ targets: goal, alpha: 0.35, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
-        // Music toggle (redrawn as a real switch)
-        const musicY = 557;
-        panel(this, cx, musicY, 226, 44, { radius: 22, fill: ['#FFFBF5', '#FCEFE2'], stroke: '#E9C9AE', strokeWidth: 3 }).setDepth(6);
-        const musicLabel = txt(this, cx - 30, musicY, '🔊 Música', 18, INK).setDepth(7);
-        const track = this.add.graphics().setDepth(7);
-        const trackX = cx + 52, trackW = 56, trackH = 28;
-        const knob = this.add.circle(0, musicY, 11, 0xffffff).setStrokeStyle(2, 0xD7C0AE).setDepth(8);
-        const drawSwitch = (on: boolean, animate: boolean) => {
-            track.clear();
-            track.fillStyle(on ? 0x7DD1B6 : 0xE0D3C8, 1);
-            track.fillRoundedRect(trackX - trackW / 2 + 12, musicY - trackH / 2, trackW, trackH, trackH / 2);
-            const x = on ? trackX + trackW / 2 : trackX + 26;
-            musicLabel.setText(on ? '🔊 Música' : '🔇 Música');
-            if (animate) this.tweens.add({ targets: knob, x, duration: 180, ease: 'Back.easeOut' }); else knob.x = x;
-        };
-        drawSwitch(SoundManager.musicEnabled, false);
-        const hit = this.add.zone(cx, musicY, 226, 44).setInteractive({ useHandCursor: true }).setDepth(9);
-        hit.on('pointerdown', () => {
-            const on = SoundManager.toggleMusic();
-            SoundManager.play('click');
-            drawSwitch(on, true);
-        });
+        // Music / effects toggles (drawn over the illustration's original switch)
+        panel(this, cx, 557, 300, 40, { radius: 20, fill: '#FCEFE2' }).setDepth(5);
+        toggleSwitch(this, cx - 88, 557, 170, ['🎵', '🔇'], 'Música', () => SoundManager.musicEnabled, () => SoundManager.toggleMusic());
+        toggleSwitch(this, cx + 88, 557, 170, ['🔔', '🔕'], 'Efeitos', () => SoundManager.sfxEnabled, () => SoundManager.toggleSfx());
 
         // Record
         const highScore = this.registry.get('highScore') ?? 0;
@@ -194,7 +205,7 @@ class PhaseIntroScene extends Phaser.Scene {
         const title = txt(this, cx, 96, titleText, 66, '#FF9F7A', { stroke: '#FFFFFF', strokeThickness: 14 });
         title.setShadow(0, 6, 'rgba(139,90,60,0.35)', 0, true, false);
         title.setScale(0);
-        this.tweens.add({ targets: title, scale: 1, duration: 500, ease: 'Back.easeOut' });
+        this.tweens.add({ targets: title, scale: 1, duration: 500, delay: 250, ease: 'Back.easeOut', onStart: () => SoundManager.play('swoosh') });
         this.tweens.add({ targets: title, y: 90, duration: 1600, yoyo: true, repeat: -1, ease: 'Sine.easeInOut', delay: 500 });
 
         // Run progress
@@ -247,7 +258,15 @@ class PhaseIntroScene extends Phaser.Scene {
         btn.setAlpha(0);
         this.tweens.add({ targets: btn, alpha: 1, y: { from: height, to: height - 62 }, duration: 450, delay: 350, ease: 'Back.easeOut' });
 
-        if (isB || isC) this.time.delayedCall(500, () => burst(this, cx, cardY + 10, { count: 20, tint: isC ? [0xCE93D8, 0x9575CD] : [0xFFE082, 0xFFFFFF] }));
+        this.time.delayedCall(700, () => {
+            if (isB || isC) {
+                burst(this, cx, cardY + 10, { count: 24, tint: isC ? [0xCE93D8, 0x9575CD] : [0xFFE082, 0xFFFFFF] });
+                shockwave(this, cx, cardY + 10, isC ? 0xB07CC6 : 0xFFD54F, 2.5);
+            }
+            if (isC) { SoundManager.play('lose', { volume: 0.6 }); screenPulse(this, 0x7B1FA2, 1, 0.5); }
+            else if (isB) SoundManager.play('activate');
+            else SoundManager.play('open');
+        });
     }
 }
 
@@ -310,6 +329,8 @@ class MainGameScene extends Phaser.Scene {
     progressText!: Phaser.GameObjects.Text;
     progressCat!: Phaser.GameObjects.Image;
     displayedScore = 0;
+    streak = 0;
+    streakBadge?: Phaser.GameObjects.Container;
 
     constructor() { super('MainGameScene'); }
 
@@ -338,7 +359,9 @@ class MainGameScene extends Phaser.Scene {
         this.createBoard();
         this.createTeamStrip();
         this.updateUI();
-        this.time.delayedCall(350, () => this.startNewRoll());
+        this.streak = 0;
+        this.streakBadge = undefined;
+        this.time.delayedCall(550, () => this.startNewRoll());
     }
 
     // ------------------------------------------------------------ HUD
@@ -351,6 +374,20 @@ class MainGameScene extends Phaser.Scene {
 
         panel(this, cx, 58, 384, 110, { radius: 28, fill: ['#FFD9E4', '#FFC2D2'], stroke: '#FFFFFF', strokeWidth: 4, shadow: true }).setDepth(10);
         txt(this, cx, 26, phase === FINAL_PHASE ? '🐾 Fase Final 🐾' : `🐾 Fase ${phase} 🐾`, 22, INK).setDepth(11);
+        // quick mute (music + effects)
+        const soundOn = () => SoundManager.musicEnabled || SoundManager.sfxEnabled;
+        const muteBtn = this.add.container(width - 34, 26).setDepth(12);
+        muteBtn.add(this.add.circle(0, 0, 15, 0xFFFFFF, 0.85).setStrokeStyle(2, 0xFFFFFF));
+        const muteIcon = this.add.text(0, 0, soundOn() ? '🔊' : '🔇', { fontSize: '15px' }).setOrigin(0.5);
+        muteBtn.add(muteIcon).setSize(30, 30).setInteractive({ useHandCursor: true });
+        muteBtn.on('pointerdown', () => {
+            const turnOn = !soundOn();
+            if (SoundManager.musicEnabled !== turnOn) SoundManager.toggleMusic();
+            if (SoundManager.sfxEnabled !== turnOn) SoundManager.toggleSfx();
+            SoundManager.play('click');
+            muteIcon.setText(turnOn ? '🔊' : '🔇');
+            this.tweens.add({ targets: muteBtn, scale: 1.2, duration: 80, yoyo: true });
+        });
 
         const rolls = chip(this, 78, 64, 112, '🎲', '0');
         const score = chip(this, 200, 64, 124, '⭐', '0');
@@ -512,6 +549,7 @@ class MainGameScene extends Phaser.Scene {
         die.setVisible(true).setPosition(targetX + Phaser.Math.Between(-90, 90), DICE_Y - 170).setScale(DIE_SCALE * 0.6).setAngle(Phaser.Math.Between(-180, 180));
         shadow.setVisible(true).setPosition(die.x, DICE_Y + 36).setAlpha(0.2).setDisplaySize(30, 10);
 
+        this.time.delayedCall(delay + 300, () => SoundManager.play('land', { pitch: 1.3 + index * 0.1, volume: 0.35 }));
         const shuffle = this.time.addEvent({
             delay: 70, repeat: 12, startAt: 0,
             callback: () => die.setTexture(dieKey(theme, Phaser.Math.Between(1, 6))),
@@ -519,14 +557,19 @@ class MainGameScene extends Phaser.Scene {
         shuffle.paused = true;
         this.time.delayedCall(delay, () => { shuffle.paused = false; });
 
+        let tr: { stop: () => void } | undefined;
+        this.time.delayedCall(delay, () => { tr = trail(this, die, index === 2 ? [0xF48FB1, 0xFFFFFF] : [0xFFFFFF, 0xFFF3E0]); });
         this.tweens.add({ targets: die, x: targetX, scale: DIE_SCALE, angle: Phaser.Math.Between(2, 3) * 360 * (Math.random() < 0.5 ? -1 : 1), duration: 850, delay, ease: 'Cubic.easeOut' });
         this.tweens.add({ targets: shadow, x: targetX, alpha: 0.8, displayWidth: 70, displayHeight: 20, duration: 850, delay, ease: 'Cubic.easeOut' });
         this.tweens.add({
             targets: die, y: DICE_Y, duration: 850, delay, ease: 'Bounce.easeOut',
             onComplete: () => {
                 shuffle.remove();
+                tr?.stop();
                 die.setTexture(dieKey(theme, finalValue)).setAngle(0);
-                SoundManager.play('land');
+                SoundManager.play('land', { pitch: [0.9, 1.05, 1.25][index] });
+                this.cameras.main.shake(70, 0.003);
+                shockwave(this, targetX, DICE_Y + 20, index === 2 ? 0xF48FB1 : 0xFFFFFF, 1.1, 6);
                 burst(this, targetX, DICE_Y + 30, { texture: 'fx_glow', count: 8, speed: [40, 100], scale: [0.5, 0], lifespan: 400, tint: [0xFFFFFF, 0xFCE4EC] });
                 this.tweens.add({ targets: die, scaleX: DIE_SCALE * 1.15, scaleY: DIE_SCALE * 0.85, duration: 80, yoyo: true });
                 onLand?.();
@@ -572,6 +615,14 @@ class MainGameScene extends Phaser.Scene {
         if (this.hasRelic('cosmic_whisker')) this.dice1Value = 6;
 
         SoundManager.play('roll');
+        if (!isReroll && this.registry.get('totalRollsLeft') === 0) {
+            // last chance!
+            SoundManager.play('heartbeat');
+            this.time.delayedCall(700, () => SoundManager.play('heartbeat', { volume: 0.7 }));
+            screenPulse(this, 0xE53935, 2, 0.6);
+            floatText(this, this.cameras.main.width / 2, 186, 'ÚLTIMO LANÇAMENTO!', NEGATIVE, 22);
+            this.tweens.add({ targets: this.rollsText, scale: 1.5, duration: 160, yoyo: true, repeat: 3 });
+        }
         this.animateDie(0, this.dice1Value, 0);
         this.animateDie(1, this.dice2Value, 120, () => {
             this.tweens.add({ targets: this.opText1, alpha: 1, duration: 200 });
@@ -648,8 +699,9 @@ class MainGameScene extends Phaser.Scene {
         };
         const isWin = finalSum >= 6 && finalSum <= 12;
         this.showEquation(this.initialRoundContext);
-        if (isWin) burst(this, this.cameras.main.width / 2, TRAY_Y + 72, { count: 14, tint: [0xA5D6A7, 0xFFFFFF, 0xFFF59D] });
-        else this.cameras.main.shake(180, 0.006);
+        if (!isReroll) this.resultFeedback(finalSum);
+        else if (isWin) SoundManager.playScaleNote(4);
+        else SoundManager.play('denied');
 
         this.time.delayedCall(700, () => {
             if (isReroll) {
@@ -666,6 +718,59 @@ class MainGameScene extends Phaser.Scene {
             this.showTeamStrip(false);
             this.presentCardChoice(true);
         });
+    }
+
+    /** Juice for the dice result: perfect hits, lucky seven, streaks and misses. */
+    resultFeedback(finalSum: number) {
+        const cx = this.cameras.main.width / 2;
+        const isWin = finalSum >= 6 && finalSum <= 12;
+        const perfect = finalSum === 6 || finalSum === 12;
+        const lucky = finalSum === 7 && this.registry.get('currentCondition') === 'LUCKY_SEVEN';
+
+        if (!isWin) {
+            this.streak = 0;
+            this.updateStreakBadge();
+            SoundManager.play('denied');
+            this.cameras.main.shake(200, 0.007);
+            screenPulse(this, 0xE53935, 1, 0.35);
+            this.dice.forEach(d => this.tweens.add({ targets: d.die, x: d.die.x + 5, duration: 45, yoyo: true, repeat: 3 }));
+            return;
+        }
+
+        this.streak++;
+        this.updateStreakBadge();
+        this.dice.forEach((d, i) => this.tweens.add({ targets: d.die, y: DICE_Y - 16, duration: 140, delay: i * 60, yoyo: true, ease: 'Quad.easeOut' }));
+        burst(this, cx, TRAY_Y + 72, { count: 14, tint: [0xA5D6A7, 0xFFFFFF, 0xFFF59D] });
+
+        if (perfect || lucky) {
+            SoundManager.play('perfect');
+            this.cameras.main.flash(250, 255, 236, 170);
+            shockwave(this, cx, DICE_Y, 0xFFD54F, 3.5);
+            burst(this, cx, DICE_Y, { count: 36, speed: [180, 420], scale: [0.9, 0], lifespan: 900, tint: [0xFFD54F, 0xFFFFFF, 0xFFF59D] });
+            const t = txt(this, cx, DICE_Y - 6, lucky ? 'SORTE!' : 'PERFEITO!', 44, '#F7B733', { stroke: '#FFFFFF', strokeThickness: 10 }).setDepth(960);
+            gradientText(t, GOLD).setShadow(0, 4, 'rgba(139,90,60,0.4)', 0, true, false).setScale(0).setAngle(-8);
+            this.tweens.add({ targets: t, scale: 1, angle: 0, duration: 380, ease: 'Back.easeOut' });
+            this.tweens.add({ targets: t, alpha: 0, y: DICE_Y - 60, delay: 900, duration: 400, onComplete: () => t.destroy() });
+        } else {
+            SoundManager.playScaleNote(Math.min(2 + this.streak, 9), 0.09);
+        }
+    }
+
+    updateStreakBadge() {
+        this.streakBadge?.destroy();
+        this.streakBadge = undefined;
+        if (this.streak < 2) return;
+        const b = this.add.container(58, TRAY_Y + 72).setDepth(9);
+        b.add(panel(this, 0, 0, 74, 28, { radius: 14, fill: ['#FFB74D', '#FF7043'], stroke: '#FFFFFF', strokeWidth: 2, gloss: true }));
+        b.add(txt(this, 0, -1, `🔥 x${this.streak}`, 14, '#FFFFFF', { stroke: '#BF360C', strokeThickness: 3 }));
+        const fire = this.add.particles(0, -8, 'fx_glow', {
+            x: { min: -30, max: 30 }, speedY: { min: -40, max: -80 }, scale: { start: 0.35, end: 0 },
+            lifespan: 500, frequency: 60, tint: [0xFFB74D, 0xFF7043, 0xFFF176], blendMode: 'ADD',
+        });
+        b.addAt(fire, 0);
+        b.setScale(0);
+        this.tweens.add({ targets: b, scale: 1, duration: 300, ease: 'Back.easeOut' });
+        this.streakBadge = b;
     }
 
     formatPoints(points: number): { text: string, color: string } {
@@ -868,6 +973,7 @@ class MainGameScene extends Phaser.Scene {
 
             holder.on('pointerover', () => {
                 if (this.isModalOpen) return;
+                SoundManager.play('hover', { pitch: 0.8 + i * 0.1 });
                 this.handLayer.bringToTop(holder);
                 this.tweens.add({ targets: holder, y: y - 18, angle: 0, scale: 1.08, duration: 140, ease: 'Back.easeOut' });
             });
@@ -883,7 +989,7 @@ class MainGameScene extends Phaser.Scene {
 
             if (deal) {
                 holder.setPosition(cx, height + 100).setAngle(0);
-                this.tweens.add({ targets: holder, x, y, angle, duration: 380, delay: i * 70, ease: 'Back.easeOut', onStart: () => SoundManager.play('card') });
+                this.tweens.add({ targets: holder, x, y, angle, duration: 380, delay: i * 70, ease: 'Back.easeOut', onStart: () => SoundManager.play('deal', { pitch: 0.8 + i * 0.12 }) });
             }
             this.handLayer.add(holder);
         });
@@ -955,7 +1061,7 @@ class MainGameScene extends Phaser.Scene {
         const flyer = cardView(this, card, 92, { glow: true }).setPosition(width / 2, height / 2).setDepth(950);
         this.tweens.add({
             targets: flyer, x: width / 2 - 150 + 14 + (this.playedCardsThisRound.length - 1) * 22, y: TRAY_Y - 108, scale: 0.3, duration: 380, ease: 'Cubic.easeIn',
-            onComplete: () => { burst(this, flyer.x, flyer.y, { count: 10 }); flyer.destroy(); },
+            onComplete: () => { burst(this, flyer.x, flyer.y, { count: 14 }); shockwave(this, flyer.x, flyer.y, RARITY[card.rarity].color, 1.2); SoundManager.play('land', { pitch: 1.6, volume: 0.5 }); flyer.destroy(); },
         });
 
         this.displayedScore = this.registry.get('totalScore');
@@ -1034,7 +1140,8 @@ class MainGameScene extends Phaser.Scene {
         if (pointsChange !== 0) {
             SoundManager.play(pointsChange > 0 ? 'win' : 'lose');
             const f = this.formatPoints(pointsChange);
-            floatText(this, cx, TRAY_Y + 20, f.text, f.color, 44);
+            const ft = floatText(this, cx, TRAY_Y + 20, f.text, f.color, pointsChange >= 200 ? 54 : 44);
+            if (pointsChange >= 200) gradientText(ft, GOLD);
             if (pointsChange > 0) {
                 // coins flying to the score chip
                 const n = Phaser.Math.Clamp(Math.round(pointsChange / 20), 3, 12);
@@ -1044,19 +1151,36 @@ class MainGameScene extends Phaser.Scene {
                         targets: coin, x: target.x - 30, y: target.y, scale: 0.3, duration: 500, delay: 250 + i * 50, ease: 'Cubic.easeIn',
                         onComplete: () => {
                             coin.destroy();
+                            SoundManager.play('coin', { pitch: 1 + i * 0.06, volume: 0.6 });
+                            burst(this, target.x - 30, target.y, { count: 4, speed: [40, 90], scale: [0.35, 0], lifespan: 300 });
                             this.tweens.add({ targets: target, scale: 1.12, duration: 60, yoyo: true });
                         },
                     });
                 }
             } else {
                 this.cameras.main.shake(250, 0.01);
+                screenPulse(this, 0xE53935, 1, 0.45);
                 this.tweens.add({ targets: target, x: target.x + 6, duration: 50, yoyo: true, repeat: 3 });
+                this.scoreText.setColor(NEGATIVE);
+                this.time.delayedCall(900, () => this.scoreText.setColor(INK));
             }
         }
         this.tweens.addCounter({
             from: oldScore, to: newScore, duration: 900, delay: pointsChange > 0 ? 300 : 0, ease: 'Cubic.easeOut',
-            onUpdate: tw => { this.displayedScore = tw.getValue() ?? newScore; this.scoreText.setText(Math.floor(this.displayedScore).toLocaleString('pt-BR')); this.updateProgressBar(); },
-            onComplete: () => { this.displayedScore = newScore; this.time.delayedCall(250, onComplete); },
+            onUpdate: tw => {
+                this.displayedScore = tw.getValue() ?? newScore;
+                this.scoreText.setText(Math.floor(this.displayedScore).toLocaleString('pt-BR'));
+                this.updateProgressBar();
+                if (pointsChange !== 0) SoundManager.play('tick', { pitch: pointsChange > 0 ? 0.8 + tw.progress * 0.8 : 1.2 - tw.progress * 0.5 });
+            },
+            onComplete: () => {
+                this.displayedScore = newScore;
+                if (pointsChange > 0) {
+                    burst(this, this.progressCat.x, this.progressCat.y, { count: 12, speed: [60, 160], tint: [0xFFD54F, 0xFFFFFF] });
+                    this.tweens.add({ targets: this.progressCat, y: this.progressCat.y - 10, duration: 140, yoyo: true, ease: 'Quad.easeOut' });
+                }
+                this.time.delayedCall(250, onComplete);
+            },
         });
     }
 
@@ -1068,7 +1192,7 @@ class MainGameScene extends Phaser.Scene {
 
         if (totalScore >= goal) {
             this.busy = true;
-            SoundManager.play('fanfare');
+            SoundManager.play(phase === FINAL_PHASE ? 'victory' : 'fanfare');
             confetti(this);
             if (phase === FINAL_PHASE) {
                 this.cameras.main.flash(500, 255, 215, 0);
@@ -1086,12 +1210,15 @@ class MainGameScene extends Phaser.Scene {
                 this.registry.set('totalScore', Math.floor(totalScore / 2));
                 this.registry.set('totalRollsLeft', STARTING_ROLLS);
                 this.cameras.main.flash(500, 255, 255, 255);
+                SoundManager.play('revive');
                 burst(this, this.cameras.main.width / 2, this.cameras.main.height / 2, { texture: 'fx_heart', count: 24, tint: [0xF06292, 0xF8BBD0], scale: [0.8, 0], lifespan: 1200 });
                 banner(this, 'SEGUNDA CHANCE!', '#E0475B', 'A Coleira de Sete Vidas te salvou ❤️');
                 this.time.delayedCall(2600, () => goTo(this, 'PhaseIntroScene'));
                 return;
             }
             this.cameras.main.shake(400, 0.012);
+            SoundManager.play('lose');
+            screenPulse(this, 0xE53935, 2, 0.6);
             banner(this, 'FALHOU!', '#E0475B', 'Seus lançamentos acabaram');
             this.time.delayedCall(2300, () => goTo(this, 'GameOverScene'));
         } else {
@@ -1299,7 +1426,7 @@ class ShopScene extends Phaser.Scene {
     }
 
     notEnough(target: Phaser.GameObjects.Container) {
-        SoundManager.play('lose');
+        SoundManager.play('denied');
         floatText(this, target.x, target.y - 40, 'Pontos insuficientes', NEGATIVE, 18);
         this.tweens.add({ targets: target, x: target.x + 6, duration: 50, yoyo: true, repeat: 3 });
     }
@@ -1341,6 +1468,7 @@ class ShopScene extends Phaser.Scene {
                 deck.push(card);
                 this.registry.set('playerDeck', deck);
                 coinBurst(this, x, y);
+                shockwave(this, x, y, RARITY[card.rarity].color, 2);
                 burst(this, x, y, { count: 18 });
                 this.markSold(slot, view, tag, 'COMPRADO!');
             });
@@ -1389,6 +1517,7 @@ class ShopScene extends Phaser.Scene {
                 relics.push(relic);
                 this.registry.set('playerRelics', relics);
                 coinBurst(this, cx, y);
+                shockwave(this, cx, y, rarity.color, 3);
                 burst(this, cx, y, { count: 24, tint: [rarity.color, 0xFFFFFF] });
                 this.markSold(c, icon, tag, 'ADQUIRIDO!');
             });
@@ -1432,11 +1561,11 @@ function buildEndScreen(scene: Phaser.Scene, won: boolean) {
     }
 
     if (won) {
-        SoundManager.play('fanfare');
+        SoundManager.play('victory');
         confetti(scene, 4000);
         scene.time.addEvent({ delay: 4500, loop: true, callback: () => confetti(scene, 1500) });
     } else {
-        SoundManager.play('lose');
+        scene.time.delayedCall(350, () => SoundManager.play('gameover'));
     }
 
     const rays = scene.add.image(cx, 170, 'fx_rays').setScale(1.6).setAlpha(won ? 0.8 : 0.35).setTint(won ? 0xFFD54F : 0xB0BEC5);
@@ -1453,6 +1582,7 @@ function buildEndScreen(scene: Phaser.Scene, won: boolean) {
     }
 
     const title = txt(scene, cx, 280, won ? 'VOCÊ VENCEU!' : 'Fim de Jogo', 48, won ? '#F7B733' : '#E0475B', { stroke: '#FFFFFF', strokeThickness: 12 });
+    if (won) gradientText(title, GOLD);
     title.setShadow(0, 5, 'rgba(139,90,60,0.3)', 0, true, false).setScale(0);
     scene.tweens.add({ targets: title, scale: 1, duration: 500, ease: 'Back.easeOut' });
 

@@ -265,6 +265,15 @@ export function generateSprites(scene: Phaser.Scene) {
         }
     });
 
+    // Ring (shockwaves)
+    canvasTexture(scene, 'fx_ring', 128, 128, ctx => {
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 8;
+        ctx.shadowColor = '#FFFFFF';
+        ctx.shadowBlur = 10;
+        ctx.beginPath(); ctx.arc(64, 64, 50, 0, Math.PI * 2); ctx.stroke();
+    });
+
     // Polka dot overlay tile
     canvasTexture(scene, 'bg_dots', 40, 40, ctx => {
         ctx.fillStyle = 'rgba(255,255,255,0.45)';

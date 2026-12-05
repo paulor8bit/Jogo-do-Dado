@@ -89,6 +89,7 @@ export function button(
     };
     container.on('pointerover', () => {
         if (!enabled) return;
+        SoundManager.play('hover');
         scene.tweens.add({ targets: container, scale: 1.05, duration: 120, ease: 'Back.easeOut' });
     });
     container.on('pointerout', () => {
@@ -119,9 +120,11 @@ export function roundButton(
     const cap = txt(scene, 0, size / 2 + 16, caption, 16, c.stroke, { stroke: '#FFFFFF', strokeThickness: 5 });
     container.add([body, sym, cap]);
     container.setSize(size, size).setInteractive({ useHandCursor: true });
-    container.on('pointerover', () => scene.tweens.add({ targets: container, scale: 1.08, duration: 120, ease: 'Back.easeOut' }));
+    container.on('pointerover', () => { SoundManager.play('hover'); scene.tweens.add({ targets: container, scale: 1.08, duration: 120, ease: 'Back.easeOut' }); });
     container.on('pointerout', () => scene.tweens.add({ targets: container, scale: 1, duration: 120 }));
     container.on('pointerdown', () => {
+        SoundManager.play('click', { pitch: symbol === '+' ? 1.2 : 0.85 });
+        burst(scene, x, y, { texture: 'fx_ring', count: 1, speed: [0, 0], scale: [0.4, 1.6], lifespan: 350, tint: [0xFFFFFF] });
         scene.tweens.add({ targets: container, scale: 0.9, duration: 70, yoyo: true, onComplete: () => onClick() });
     });
     return container;
@@ -176,6 +179,16 @@ export function cardView(scene: Phaser.Scene, item: Card | Relic, w: number, opt
         }));
         container.add(scene.add.text(0, -h * 0.08, item.emoji, { fontSize: `${Math.round(w * 0.42)}px` }).setOrigin(0.5));
         container.add(txt(scene, 0, h * 0.3, item.name, Math.max(9, Math.round(w * 0.1)), INK, { wordWrap: { width: w - 10 } }));
+    }
+
+    if (opts.glow && item.rarity === 'Legendary') {
+        const sparkles = scene.add.particles(0, 0, 'fx_star', {
+            x: { min: -w / 2, max: w / 2 }, y: { min: -h / 2, max: h / 2 },
+            scale: { start: 0.35, end: 0 }, alpha: { start: 1, end: 0 },
+            rotate: { min: 0, max: 180 }, lifespan: 700, frequency: 140,
+            tint: [0xFFF59D, 0xFFFFFF], blendMode: 'ADD',
+        });
+        container.add(sparkles);
     }
 
     // Rarity gem
@@ -271,6 +284,41 @@ export function floatText(scene: Phaser.Scene, x: number, y: number, text: strin
     return t;
 }
 
+/** Fills a text with a vertical gradient (e.g. gold titles). */
+export function gradientText(t: Phaser.GameObjects.Text, stops: string[]) {
+    const g = t.context.createLinearGradient(0, 0, 0, t.height);
+    stops.forEach((c, i) => g.addColorStop(i / Math.max(1, stops.length - 1), c));
+    t.setFill(g);
+    return t;
+}
+
+export const GOLD = ['#FFF3B0', '#FFD54F', '#F7A400'];
+
+/** Expanding ring. */
+export function shockwave(scene: Phaser.Scene, x: number, y: number, tint = 0xFFFFFF, size = 2.4, depth = 940) {
+    const ring = scene.add.image(x, y, 'fx_ring').setTint(tint).setScale(0.2).setDepth(depth).setBlendMode(Phaser.BlendModes.ADD);
+    scene.tweens.add({ targets: ring, scale: size, alpha: 0, duration: 550, ease: 'Cubic.easeOut', onComplete: () => ring.destroy() });
+}
+
+/** Glowing trail that follows a moving object. Call stop() on the result. */
+export function trail(scene: Phaser.Scene, target: Phaser.GameObjects.Image, tint: number[], depth = 6) {
+    const p = scene.add.particles(0, 0, 'fx_glow', {
+        follow: target, scale: { start: 0.9, end: 0 }, alpha: { start: 0.5, end: 0 },
+        lifespan: 260, frequency: 16, tint, blendMode: 'ADD',
+    });
+    p.setDepth(depth);
+    return {
+        stop: () => { p.stop(); scene.time.delayedCall(400, () => p.destroy()); },
+    };
+}
+
+/** Pulsing coloured screen edge (danger / celebration). */
+export function screenPulse(scene: Phaser.Scene, color: number, times = 2, alpha = 0.55) {
+    const { width, height } = scene.cameras.main;
+    const v = scene.add.image(0, 0, 'bg_vignette').setOrigin(0).setDisplaySize(width, height).setTint(color).setDepth(890).setAlpha(0);
+    scene.tweens.add({ targets: v, alpha, duration: 220, yoyo: true, repeat: times - 1, onComplete: () => v.destroy() });
+}
+
 /** Big banner text in the middle of the screen (META ATINGIDA!, etc). */
 export function banner(scene: Phaser.Scene, text: string, color: string, sub?: string) {
     const { width, height } = scene.cameras.main;
@@ -279,7 +327,10 @@ export function banner(scene: Phaser.Scene, text: string, color: string, sub?: s
     scene.tweens.add({ targets: rays, angle: 360, duration: 9000, repeat: -1 });
     const strip = panel(scene, 0, 0, width + 40, sub ? 120 : 96, { radius: 0, fill: 'rgba(255,255,255,0.92)' });
     const t = txt(scene, 0, sub ? -14 : 0, text, 46, color, { stroke: '#FFFFFF', strokeThickness: 10 });
+    t.setShadow(0, 4, 'rgba(93,58,36,0.35)', 0, true, false);
+    if (color === '#F7B733') gradientText(t, GOLD);
     c.add([rays, strip, t]);
+    shockwave(scene, width / 2, height / 2, Phaser.Display.Color.HexStringToColor(color).color, 4, 969);
     if (sub) c.add(txt(scene, 0, 34, sub, 18, INK));
     c.setScale(0, 1);
     scene.tweens.add({ targets: c, scaleX: 1, duration: 380, ease: 'Back.easeOut' });
@@ -288,8 +339,24 @@ export function banner(scene: Phaser.Scene, text: string, color: string, sub?: s
 
 // ---------------------------------------------------------------- transitions
 
+/** Pink curtain with a big paw print, used between scenes. */
+function curtain(scene: Phaser.Scene) {
+    const { width, height } = scene.cameras.main;
+    const c = scene.add.container(width / 2, height / 2).setDepth(5000);
+    const bg = scene.add.graphics();
+    bg.fillStyle(0xF8BBD0, 1).fillRoundedRect(-width / 2 - 20, -height / 2 - 60, width + 40, height + 120, 60);
+    bg.fillStyle(0xFFFFFF, 0.25);
+    for (let y = -height / 2; y < height / 2; y += 40) for (let x = -width / 2; x < width / 2; x += 40) bg.fillCircle(x + ((y / 40) % 2 ? 20 : 0), y, 3);
+    const paw = scene.add.image(0, 0, 'fx_paw').setScale(2.6).setTint(0xFFFFFF).setAlpha(0.95);
+    c.add([bg, paw]);
+    return { c, paw, height };
+}
+
 export function enterScene(scene: Phaser.Scene) {
-    scene.cameras.main.fadeIn(350, 255, 240, 235);
+    const { c, paw, height } = curtain(scene);
+    c.y = height / 2;
+    scene.tweens.add({ targets: paw, scale: 3.4, angle: 15, duration: 450, ease: 'Cubic.easeOut' });
+    scene.tweens.add({ targets: c, y: -height * 0.75, duration: 480, delay: 60, ease: 'Cubic.easeIn', onComplete: () => c.destroy() });
 }
 
 export function goTo(scene: Phaser.Scene, key: string) {
@@ -297,11 +364,18 @@ export function goTo(scene: Phaser.Scene, key: string) {
     if (s.__leaving) return;
     s.__leaving = true;
     scene.input.enabled = false;
-    scene.cameras.main.fadeOut(280, 255, 240, 235);
-    scene.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
-        s.__leaving = false;
-        scene.input.enabled = true;
-        scene.scene.start(key);
+    SoundManager.play('whoosh');
+    const { c, paw, height } = curtain(scene);
+    c.y = height * 1.6;
+    paw.setScale(1.6).setAngle(-15);
+    scene.tweens.add({ targets: paw, scale: 2.6, angle: 0, duration: 380, ease: 'Back.easeOut' });
+    scene.tweens.add({
+        targets: c, y: height / 2, duration: 380, ease: 'Cubic.easeOut',
+        onComplete: () => {
+            s.__leaving = false;
+            scene.input.enabled = true;
+            scene.scene.start(key);
+        },
     });
 }
 
@@ -315,6 +389,15 @@ export function backdrop(scene: Phaser.Scene, key: string, opts: { dots?: boolea
     if (opts.dots !== false) scene.add.tileSprite(0, 0, width, height, 'bg_dots').setOrigin(0).setAlpha(0.8);
     scene.add.image(0, 0, 'bg_vignette').setOrigin(0).setDisplaySize(width, height);
     if (opts.paws !== false) ambient(scene, 'fx_paw', opts.tint ?? [0xFFFFFF]);
+    // soft floating bokeh lights
+    const bokeh = scene.add.particles(0, 0, 'fx_glow', {
+        x: { min: 0, max: width }, y: { min: 0, max: height },
+        scale: { min: 0.6, max: 1.6 }, alpha: { start: 0, end: 0.35, ease: 'Sine.easeInOut' },
+        speedY: { min: -6, max: -14 }, lifespan: 5000, frequency: 450,
+        tint: [0xFFFFFF, 0xFFF59D, 0xF8BBD0], blendMode: 'ADD',
+    });
+    bokeh.setDepth(1);
+    bokeh.fastForward(5000);
     return bg;
 }
 
@@ -350,10 +433,12 @@ export function modal(scene: Phaser.Scene, w: number, h: number, title: string, 
     box.setScale(0.6).setAlpha(0);
     scene.tweens.add({ targets: box, scale: 1, alpha: 1, duration: 260, ease: 'Back.easeOut' });
 
+    SoundManager.play('open');
     let closed = false;
     const close = () => {
         if (closed) return;
         closed = true;
+        SoundManager.play('close');
         scene.tweens.add({
             targets: box, scale: 0.7, alpha: 0, duration: 150, ease: 'Cubic.easeIn',
             onComplete: () => { root.destroy(); onClose?.(); },
